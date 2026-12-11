@@ -25,6 +25,7 @@ idunno.Bluesky.BotSdk.PostgreSQL                         MIT
 idunno.Security.Ssrf                                     MIT
 Npgsql                                                   PostgreSQL
 System.CommandLine                                       MIT
+Blake3.Managed                                           MIT
 DnsClient                                                Apache-2.0
 Duende.IdentityModel                                     Apache-2.0
 Duende.IdentityModel.OidcClient                          Apache-2.0
@@ -103,7 +104,7 @@ idunno SDK and SSRF libraries:
   All rights reserved.
   https://github.com/blowdart/idunno.Bluesky
   SDK dependency and bundled-source notices:
-  https://github.com/blowdart/idunno.Bluesky/blob/b3e7e86b34ee7775a8425fe04375806c1eb15073/THIRD-PARTY-NOTICES.txt
+  https://github.com/blowdart/idunno.Bluesky/blob/1572af6b9747358f1de0c5481ec7c607e878ef3f/THIRD-PARTY-NOTICES.txt
   https://github.com/blowdart/idunnoSecuritySsrf
   MIT License (below).
   The copied/adapted Copilot instruction files, .editorconfig and SSH signing
@@ -129,11 +130,19 @@ Microsoft .NET, ASP.NET Core, IdentityModel, CommandLine and test tooling:
   Preserve the original license and THIRD-PARTY-NOTICES files supplied by the
   specific .NET runtime/tooling distribution when redistributing it. Those
   files cover bundled upstream code beyond the package-level inventory here.
+  When redistributing the Microsoft.Bcl.Cryptography or System.Formats.Cbor
+  packages, retain their bundled third-party notices, which include ICU.
 
 Npgsql:
   Copyright (c) 2002-2025, Npgsql.
   https://github.com/npgsql/npgsql
   PostgreSQL License (below).
+
+Blake3.Managed:
+  Copyright (c) 2025 Marius Vitkevičius.
+  Package metadata: Copyright (c) 2026 Marius Vitkevičius.
+  https://github.com/Dissimilis/Blake3.Managed
+  MIT License (below).
 
 DnsClient:
   Author: MichaCo.
@@ -164,6 +173,7 @@ SimpleBase:
 
 ZstdSharp.Port:
   Copyright (c) 2021 Oleg Stepanischev.
+  Package metadata: Copyright Oleg Stepanischev 2026.
   https://github.com/oleg-st/ZstdSharp
   MIT License (below).
   This is a C# port of Zstandard. The upstream Zstandard BSD license and
