@@ -115,12 +115,12 @@ public sealed class ReplyHandlerTests
         }
 
         /// <inheritdoc/>
-        public Task<PostView> TargetAsync(AtUri uri, CancellationToken cancellationToken)
+        public Task<PostView?> TargetAsync(AtUri uri, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             TargetReads++;
 
-            return Task.FromResult(TestRecords.View(uri));
+            return Task.FromResult<PostView?>(TestRecords.View(uri));
         }
         /// <inheritdoc/>
         public Task<bool> HasBookmarkAsync(AtUri uri, CancellationToken cancellationToken) => throw new NotSupportedException();
