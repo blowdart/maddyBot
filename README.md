@@ -144,9 +144,8 @@ dotnet test --solution MaddyBot.slnx --no-build
 ```
 
 You'll find package versions in `Directory.Packages.props` and feed settings
-in `nuget.config`. The idunno.AtProto and idunno.Bluesky package families use
-the [SDK's MyGet prerelease feed](https://github.com/blowdart/idunno.Bluesky#pre-releases).
-Other dependencies still use nuget.org.
+in `nuget.config`. All packages, including the idunno.AtProto and
+idunno.Bluesky package families, come from nuget.org.
 The application references the core BotSdk and PostgreSQL provider packages.
 There is no SQLite dependency or separate ASP.NET Core BotSdk package.
 This repository does not maintain per-project package lock files.
