@@ -148,8 +148,8 @@ internal static partial class ReplyPolicy
         (JsonTypeInfo<Post>)BlueskyJsonSerializerOptions.Default.GetTypeInfo(typeof(Post));
 }
 
-/// <summary>Adapts the sample's reply to the SDK's atomic action-batch contract.</summary>
-/// <param name="options">The configured sample matching and reply rules.</param>
+/// <summary>Batches the sample's reply and optional author-list action for the SDK.</summary>
+/// <param name="options">The configured matching, reply, and list settings.</param>
 /// <param name="logger">The logger for malformed source records.</param>
 internal sealed partial class MaddyReplyPolicy(
     BotOptions options,
@@ -161,10 +161,11 @@ internal sealed partial class MaddyReplyPolicy(
         DateTimeOffset startedAt)
     {
         BotAction? reply;
+        StrongReference? source;
 
         try
         {
-            reply = ReplyPolicy.Create(item, startedAt, options);
+            reply = ReplyPolicy.Create(item, startedAt, options, out source);
         }
         catch (MalformedEventException exception) when (item is JetstreamCommitEvent commit)
         {
@@ -175,7 +176,27 @@ internal sealed partial class MaddyReplyPolicy(
             throw;
         }
 
-        return reply is null ? [] : [reply];
+        if (reply is null)
+        {
+            return [];
+        }
+
+        if (options.NaughtyStepListUri is not { } listUri)
+        {
+            return [reply];
+        }
+
+        StrongReference parent = source
+            ?? throw new InvalidOperationException("A saved reply has no source reference.");
+
+        return
+        [
+            reply,
+            BotActions.AddAuthorToList(
+                parent,
+                reply.SourceSequence,
+                new AtUri(listUri))
+        ];
     }
 
     /// <summary>Logs the source record identity while leaving skip auditing and progress to the SDK.</summary>

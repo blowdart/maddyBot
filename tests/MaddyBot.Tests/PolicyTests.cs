@@ -19,6 +19,8 @@ namespace MaddyBot.Tests;
 /// <summary>Checks the sample's matching and complete reply construction against the packaged SDK.</summary>
 public sealed class PolicyTests
 {
+    private const string OwnedListUri = "at://" + TestRecords.BotDid + "/app.bsky.graph.list/list";
+
     /// <summary>Binds existing sample settings and application-owned exclusions and CA material alongside SDK options.</summary>
     [Fact]
     public void BindsSampleConfiguration()
@@ -29,6 +31,7 @@ public sealed class PolicyTests
             {
                 ["Bot:Did"] = TestRecords.BotDid,
                 ["Bot:ArchiveApiKey"] = "not-a-real-key",
+                ["Bot:NaughtyStepListUri"] = OwnedListUri,
                 ["Bot:NeverReplyToDids:0"] = TestRecords.AuthorDid,
                 ["Bot:DatabaseCaCertificate"] = "test-only-pem"
             }).Build();
@@ -39,6 +42,7 @@ public sealed class PolicyTests
         Assert.All(configuration.GetSection("Bot:Replies").GetChildren(),
             entry => Assert.Contains(entry.Value!, options.Replies));
         Assert.Equal(8192, options.ReplayLiveBufferCapacity);
+        Assert.Equal(OwnedListUri, options.NaughtyStepListUri);
         Assert.True(options.Excludes(TestRecords.AuthorDid));
         Assert.True(options.Excludes(TestRecords.BotDid));
         Assert.Equal("test-only-pem", options.DatabaseCaCertificate);
@@ -116,6 +120,28 @@ public sealed class PolicyTests
         Assert.Equal(post.Reply.Parent, post.Reply.Root);
     }
 
+    /// <summary>Queues the configured list addition for the immediate parent author, not the thread root author.</summary>
+    [Fact]
+    public void MatchingPostQueuesReplyAndConfiguredListAddition()
+    {
+        BotOptions options = TestRecords.Options();
+        options.NaughtyStepListUri = OwnedListUri;
+        StrongReference root = new(
+            new AtUri("at://" + TestRecords.BotDid + "/app.bsky.feed.post/root"),
+            new Cid(TestRecords.CidValue));
+        JetstreamCommitEvent item = TestRecords.Event(reply: new(root, root));
+
+        IReadOnlyList<BotAction> batch = new MaddyReplyPolicy(options, NullLogger<MaddyReplyPolicy>.Instance)
+            .Evaluate(item, TestRecords.Start);
+
+        Assert.Equal(["reply", "list-item"], batch.Select(action => action.ActionKind));
+        Assert.Equal(batch[0].SourceUri, batch[1].SourceUri);
+        Assert.Equal(item.Sequence, batch[1].SourceSequence);
+        using JsonDocument payload = JsonDocument.Parse(batch[1].RecordJson);
+        Assert.Equal(OwnedListUri, payload.RootElement.GetProperty("list").GetString());
+        Assert.Equal(TestRecords.AuthorDid, payload.RootElement.GetProperty("subject").GetString());
+    }
+
     /// <summary>Preserves the existing thread root when replying to a reply.</summary>
     [Fact]
     public void ConstructsCorrectThreadReferences()
@@ -146,7 +172,8 @@ public sealed class PolicyTests
             Commit = item.Commit with { Operation = JetstreamCommitOperation.Update }
         }, TestRecords.Start, options));
         options.NeverReplyToDids = [TestRecords.AuthorDid];
-        Assert.Null(ReplyPolicy.Create(item, TestRecords.Start, options));
+        options.NaughtyStepListUri = OwnedListUri;
+        Assert.Empty(new MaddyReplyPolicy(options, NullLogger<MaddyReplyPolicy>.Instance).Evaluate(item, TestRecords.Start));
     }
 
     /// <summary>Reports posts that violate SDK constructor constraints as malformed events for audited skipping.</summary>
@@ -289,6 +316,22 @@ public sealed class PolicyTests
         options.NeverReplyToDids = [];
         options.DeveloperMode = false;
         Assert.Throws<ArgumentException>(options.Validate);
+    }
+
+    /// <summary>Rejects list configuration that is not a record URI in the bot's own list collection.</summary>
+    /// <param name="listUri">The invalid list setting.</param>
+    [Theory]
+    [InlineData("")]
+    [InlineData("https://bsky.app/profile/example.com/lists/list")]
+    [InlineData("at://" + TestRecords.AuthorDid + "/app.bsky.graph.list/list")]
+    [InlineData("at://" + TestRecords.BotDid + "/app.bsky.graph.listitem/list")]
+    [InlineData("at://" + TestRecords.BotDid + "/app.bsky.graph.list")]
+    public void RejectsInvalidListConfiguration(string listUri)
+    {
+        BotOptions options = TestRecords.Options();
+        options.NaughtyStepListUri = listUri;
+
+        Assert.Contains("Bot:NaughtyStepListUri", Assert.Throws<InvalidOperationException>(options.Validate).Message);
     }
 
     /// <summary>Uses the packaged lookback parser for explicit whole-number durations.</summary>

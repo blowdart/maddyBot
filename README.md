@@ -43,8 +43,8 @@ Here's where to look in `src\MaddyBot`:
 
 | File or type | What it does |
 |---|---|
-| `BotOptions` | Adds watch phrases, reply choices, author exclusions, and database CA settings to the SDK options. |
-| `MaddyReplyPolicy` | Implements `IBotPolicy` to choose replies. |
+| `BotOptions` | Adds watch phrases, reply choices, an optional curation list, author exclusions, and database CA settings to the SDK options. |
+| `MaddyReplyPolicy` | Implements `IBotPolicy` to queue replies and optional list additions. |
 | `Program.cs` | Loads configuration, handles command-line options, and hosts the status and health pages. |
 | `BotRegistration.cs` | Wires everything together, selects PostgreSQL storage, and wraps the reply handler so queued work respects author exclusions. |
 
@@ -64,7 +64,7 @@ thread references here, then let retries reuse the saved content and record key.
 private bookmarks, and adding the source author to an existing bot-owned curation
 list**. Application-defined actions use `BotActions.Create<TPayload>` and a
 singleton `IBotActionHandler`; see the [upstream guide](https://bluesky.idunno.dev/docs/bots/customBotActions.html).
-MaddyBot intentionally creates only a reply for each eligible match. For a new
+MaddyBot queues only replies by default. For a new
 host, alternative storage providers, or custom provider contracts, follow the
 [upstream SDK guide](https://bluesky.idunno.dev/docs/bots/durableBotSdk.html).
 
@@ -92,7 +92,8 @@ in the code:
 | Phrases, reply texts, or authors to ignore | `Bot:WatchPhrases`, `Bot:Replies`, and `Bot:NeverReplyToDids` in `src\MaddyBot\appsettings.json`. See [Watch phrases, replies, and exclusions](#watch-phrases-replies-and-exclusions) for configuration overrides. |
 | How a post counts as a match | The **CUSTOMIZE DETECTION** block in `src\MaddyBot\ReplyPolicy.cs`, inside `ReplyPolicy.Create()`. `NormalizePhrase()` defines the accepted separators and the `.NET`/`dotnet` alias; change those rules if they do not suit your bot. |
 | How to build a reply after a match, such as choosing text from the source post | The **CUSTOMIZE REPLY** block in `ReplyPolicy.Create()`, where `Post reply` is constructed. This runs before the reply is saved, not on each send attempt. |
-| Add likes, reposts, bookmarks, or author-list membership | Adapt the policy to return more `BotAction` intents. See the [upstream SDK guide](https://bluesky.idunno.dev/docs/bots/durableBotSdk.html). No dispatcher changes are needed for built-in actions. |
+| Add matching authors to a curation list | Set `Bot:NaughtyStepListUri` to an existing bot-owned list's AT URI. |
+| Add likes, reposts, or bookmarks | Adapt the policy to return more `BotAction` intents. See the [upstream SDK guide](https://bluesky.idunno.dev/docs/bots/durableBotSdk.html). No dispatcher changes are needed for built-in actions. |
 | Add an application-defined remote action | Implement `IBotActionHandler` and use `BotActions.Create<TPayload>`; see [Custom actions](https://bluesky.idunno.dev/docs/bots/customBotActions.html). Runtime sending and recovery remain package-owned. |
 | The HTTP application identity | The **CUSTOMIZE HTTP IDENTITY** comment in `src\MaddyBot\Program.cs`, above `httpUserAgent`. |
 
@@ -106,9 +107,16 @@ content, creation time, or thread references when retrying.
 
 ### Adapt the sample to return several actions
 
-Right now, `MaddyReplyPolicy.Evaluate()` returns either no actions or one reply.
-To add another built-in action, use the reply helper overload that also returns
-the source reference, then include both actions in the returned collection.
+Set `Bot:NaughtyStepListUri` (environment variable `Bot__NaughtyStepListUri`) to
+`at://<bot-did>/app.bsky.graph.list/<record-key>` for an existing curation list
+owned by `Bot:Did`. Leave the setting unset or null for replies only.
+Each eligible match then queues a reply and an action to add the immediate
+source post's author to the list. The actions are sent independently; the list
+addition does not wait for the reply to succeed. Enabling this setting does not
+revisit previously processed posts or change already queued actions.
+
+To add another built-in action, use the source reference returned by the
+reply helper and include the new action in the returned collection.
 For a standalone multi-action policy, see the
 [SDK example](https://github.com/blowdart/idunno.Bluesky/tree/version/v8.0.0/samples/Samples.BotSdk).
 

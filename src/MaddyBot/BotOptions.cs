@@ -1,6 +1,7 @@
 // Copyright (c) Barry Dorrans. All rights reserved.
 // Licensed under the MIT License.
 
+using idunno.AtProto;
 using idunno.Bluesky;
 
 namespace MaddyBot;
@@ -12,6 +13,9 @@ internal sealed class BotOptions : idunno.Bluesky.BotSdk.BotOptions
     public string[] WatchPhrases { get; set; } = [".NET Aspire"];
     /// <summary>Gets or sets the reply choices from which one complete durable reply is selected.</summary>
     public string[] Replies { get; set; } = ["It's just \"Aspire\" \U0001f92c"];
+    /// <summary>Gets or sets the AT URI of an existing bot-owned curation list for matching authors.</summary>
+    /// <value>The list's record URI, or <see langword="null"/> to queue replies only.</value>
+    public string? NaughtyStepListUri { get; set; }
     /// <summary>Gets or sets author DIDs that this sample must not reply to.</summary>
     public string[] NeverReplyToDids { get; set; } = [];
     /// <summary>Gets or sets the trusted PostgreSQL root CA certificate in PEM format.</summary>
@@ -21,6 +25,17 @@ internal sealed class BotOptions : idunno.Bluesky.BotSdk.BotOptions
     public override void Validate()
     {
         base.Validate();
+
+        if (NaughtyStepListUri is not null &&
+            (!AtUri.TryParse(NaughtyStepListUri, out AtUri? listUri) ||
+             listUri.Authority is not Did owner ||
+             !string.Equals(owner.ToString(), Did, StringComparison.Ordinal) ||
+             listUri.Collection?.ToString() != "app.bsky.graph.list" ||
+             listUri.RecordKey is not { } key ||
+             NaughtyStepListUri != $"at://{owner}/app.bsky.graph.list/{key}"))
+        {
+            throw new InvalidOperationException("Bot:NaughtyStepListUri must identify an app.bsky.graph.list record owned by Bot:Did.");
+        }
 
         if (NeverReplyToDids is null || NeverReplyToDids.Any(did => !idunno.AtProto.Did.TryParse(did, out _)))
         {
