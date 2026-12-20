@@ -139,8 +139,10 @@ one target.
 
 Each match queues an account label and a CID-pinned post label alongside its
 reply/list actions. The post label applies to that precise record version,
-not later edits. The host recognizes an already-active matching label as a
-no-op. Labeling is independent of reply restrictions, but authors in
+not later edits. The post operation identifier also includes that CID, so a
+new post at a reused record URI cannot be confirmed by an old receipt.
+The host recognizes an already-active matching label as a no-op. Labeling is
+independent of reply restrictions, but authors in
 `Bot:NeverReplyToDids` are excluded from both actions. A refusal is logged and
 retries the saved action with the runtime's durable backoff; a retry uses the
 same operation identifier and payload. The labeler agent makes a service-auth
@@ -163,8 +165,10 @@ To preview account backfill candidates, configure `Bot:NaughtyStepListUri`,
 ```
 
 The script opens a masked, paste-enabled Windows dialog and pipes the app
-password directly to the local process. No archive key, stored app password,
-or credential-encryption key is required. The default is a dry run and prints
+password directly to the local process. It builds under
+`artifacts\label-backfill`, separate from the running bot's normal build
+outputs. No archive key, stored app password, or credential-encryption key is
+required. The default is a dry run and prints
 eligible DIDs only. Add `-Apply` to issue the labels. Backfill reads the
 configured list, skips the bot and `NeverReplyToDids`, and does not open or
 modify the production bot database, checkpoint, or lease. It uses stable

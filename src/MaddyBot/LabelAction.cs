@@ -96,7 +96,7 @@ internal static class LabelActions
             actionKey: "post",
             new LabelActionPayload(
                 PayloadVersion,
-                CreateOperationId(source.Uri, "post", options.LabelValue),
+                CreateOperationId(source.Uri, "post", options.LabelValue, source.Cid),
                 issuerDid,
                 options.Service,
                 options.LabelValue,
@@ -106,14 +106,26 @@ internal static class LabelActions
                 source.Uri.ToString(),
                 source.Cid.ToString()));
 
-    /// <summary>Creates an operation identifier that remains stable for a source, target kind, and label value.</summary>
+    /// <summary>Creates a stable operation identifier for the saved label intent.</summary>
     /// <param name="sourceUri">The source post URI.</param>
     /// <param name="targetKey">The stable action key for the target kind.</param>
     /// <param name="labelValue">The configured label value.</param>
+    /// <param name="recordCid">The exact post version for a new record operation, or <see langword="null"/> for a legacy or account operation.</param>
     /// <returns>A bounded ASCII operation identifier.</returns>
-    internal static string CreateOperationId(AtUri sourceUri, string targetKey, string labelValue)
+    internal static string CreateOperationId(
+        AtUri sourceUri,
+        string targetKey,
+        string labelValue,
+        Cid? recordCid = null)
     {
-        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{sourceUri}\n{targetKey}\n{labelValue}"));
+        string identity = $"{sourceUri}\n{targetKey}\n{labelValue}";
+        if (recordCid is not null)
+        {
+            identity += $"\n{recordCid}";
+        }
+
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(identity));
+
         return $"maddybot:label:{Convert.ToHexStringLower(hash)}";
     }
 

@@ -157,7 +157,7 @@ internal sealed class IssueLabelActionHandler(
         IBotActionRemote remote,
         CancellationToken cancellationToken)
     {
-        LabelActionPayload payload = ReadPayload(action);
+        (LabelActionPayload payload, bool usesLegacyPostOperationId) = ReadPayload(action);
         bool excluded = options.Excludes(action.SourceDid);
 
         if (!string.Equals(action.Status, "uncertain", StringComparison.Ordinal))
@@ -186,7 +186,22 @@ internal sealed class IssueLabelActionHandler(
             result.Receipt is { } receipt &&
             string.Equals(receipt.OperationId, payload.OperationId, StringComparison.Ordinal))
         {
-            return ToResult(receipt);
+            if (!usesLegacyPostOperationId)
+            {
+                return ToResult(receipt);
+            }
+
+            // Legacy receipts identify the operation but not the post version. Let the
+            // runtime retry the unchanged request so the host can compare the full intent.
+            if (!excluded && !action.TargetDeleted)
+            {
+                return null;
+            }
+
+            logger.LogError(
+                "The legacy label receipt for {SourceUri} cannot confirm the saved post version, and the target no longer allows issuance.",
+                action.SourceUri);
+            throw new RemoteFailureException("The legacy label receipt cannot confirm the saved post version.");
         }
 
         if (string.Equals(result.Error, "OperationNotFound", StringComparison.Ordinal))
@@ -203,7 +218,7 @@ internal sealed class IssueLabelActionHandler(
         IBotActionRemote remote,
         CancellationToken cancellationToken)
     {
-        LabelActionPayload payload = ReadPayload(action);
+        (LabelActionPayload payload, _) = ReadPayload(action);
         if (options.Excludes(action.SourceDid))
         {
             return new(false, null, "excluded author");
@@ -247,9 +262,9 @@ internal sealed class IssueLabelActionHandler(
 
     /// <summary>Deserializes and validates a queued payload without making a network request.</summary>
     /// <param name="action">The persisted action.</param>
-    /// <returns>The complete label intent.</returns>
+    /// <returns>The complete label intent and whether it uses a legacy post identifier that omits the CID.</returns>
     /// <exception cref="InvalidDataException">The payload is missing, malformed, or inconsistent with its action identity.</exception>
-    private static LabelActionPayload ReadPayload(BotAction action)
+    private static (LabelActionPayload Payload, bool UsesLegacyPostOperationId) ReadPayload(BotAction action)
     {
         LabelActionPayload payload;
 
@@ -273,16 +288,12 @@ internal sealed class IssueLabelActionHandler(
             service.Query.Length != 0 ||
             service.Fragment.Length != 0 ||
             !BotLabelerOptions.IsValidLabelValue(payload.LabelValue) ||
-            string.IsNullOrWhiteSpace(payload.Reason) ||
-            action.ActionKey is not ("account" or "post") ||
-            !string.Equals(
-                payload.OperationId,
-                LabelActions.CreateOperationId(action.SourceUri, action.ActionKey, payload.LabelValue),
-                StringComparison.Ordinal))
+            string.IsNullOrWhiteSpace(payload.Reason))
         {
             throw new InvalidDataException("The saved label action payload failed validation.");
         }
 
+        Cid? recordCid = null;
         bool validTarget = payload.TargetKind switch
         {
             LabelActionTargetKind.Account =>
@@ -299,7 +310,7 @@ internal sealed class IssueLabelActionHandler(
                 AtUri.TryParse(payload.RecordUri, out AtUri? uri) &&
                 !string.IsNullOrWhiteSpace(payload.RecordCid) &&
                 uri?.ToString() == action.SourceUri.ToString() &&
-                Cid.TryParse(payload.RecordCid, out _),
+                Cid.TryParse(payload.RecordCid, out recordCid),
             _ => false
         };
 
@@ -308,7 +319,25 @@ internal sealed class IssueLabelActionHandler(
             throw new InvalidDataException("The saved label action target is inconsistent with its identity.");
         }
 
-        return payload;
+        if (string.Equals(
+            payload.OperationId,
+            LabelActions.CreateOperationId(action.SourceUri, action.ActionKey, payload.LabelValue, recordCid),
+            StringComparison.Ordinal))
+        {
+            return (payload, false);
+        }
+
+        // Keep the original key on older queued posts: an earlier send may have reached the host.
+        if (recordCid is not null &&
+            string.Equals(
+                payload.OperationId,
+                LabelActions.CreateOperationId(action.SourceUri, action.ActionKey, payload.LabelValue),
+                StringComparison.Ordinal))
+        {
+            return (payload, true);
+        }
+
+        throw new InvalidDataException("The saved label operation identifier is inconsistent with its target.");
     }
 
     /// <summary>Creates the exact target encoded in the durable payload.</summary>

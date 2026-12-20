@@ -74,6 +74,8 @@ try {
     $startInfo.ArgumentList.Add('run')
     $startInfo.ArgumentList.Add('--project')
     $startInfo.ArgumentList.Add($projectPath)
+    $startInfo.ArgumentList.Add('--artifacts-path')
+    $startInfo.ArgumentList.Add((Join-Path $repoRoot 'artifacts\label-backfill'))
     $startInfo.ArgumentList.Add('--')
     $startInfo.ArgumentList.Add('--backfill-labels')
     if ($Apply) {

@@ -3,6 +3,7 @@
 
 using System.IO;
 using System.Net;
+using System.Text.Json;
 
 using idunno.AtProto;
 using idunno.AtProto.Repo;
@@ -21,6 +22,10 @@ namespace MaddyBot.Tests;
 /// <summary>Checks durable label issuance and host refusal handling without remote services.</summary>
 public sealed class IssueLabelActionHandlerTests
 {
+    private const string RecreatedPostCid = "bafyreigwnxqttkhzha2ig4io6wwht3qiugtor4ruglceyfdbnyq53a55fa";
+    private const string LegacyPostOperationId =
+        "maddybot:label:aef8152ec2066e99cb90f36ec0f0b25d0d89ef8476143b8f2bd398052e82941b";
+
     /// <summary>Issues the saved label target through the injected client without reply preflight reads.</summary>
     [Fact]
     public async Task ExecutesLabelActionWithoutReplyTargetRead()
@@ -92,11 +97,14 @@ public sealed class IssueLabelActionHandlerTests
     }
 
     /// <summary>Recognizes a previously accepted label before retrying an uncertain action.</summary>
-    [Fact]
-    public async Task ReconcilesUncertainLabelFromReceipt()
+    /// <param name="actionKey">The kind of label target.</param>
+    [Theory]
+    [InlineData("account")]
+    [InlineData("post")]
+    public async Task ReconcilesUncertainLabelFromReceipt(string actionKey)
     {
         BotOptions options = OptionsWithLabeler();
-        BotAction action = LabelAction(options, "account") with { Status = "uncertain" };
+        BotAction action = LabelAction(options, actionKey) with { Status = "uncertain" };
         FakeClient client = new(Success(action), Success(action));
         IssueLabelActionHandler handler = new(
             options,
@@ -107,6 +115,81 @@ public sealed class IssueLabelActionHandlerTests
 
         Assert.True(result!.Succeeded);
         Assert.Equal("labeler-sequence:42", result.RemoteReference);
+        Assert.Equal(0, client.Issuances);
+    }
+
+    /// <summary>Does not complete a recreated post's label from the earlier post's receipt.</summary>
+    [Fact]
+    public async Task RecreatedPostDoesNotReconcileFromPreviousVersionReceipt()
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction earlier = LabelAction(options, "post");
+        BotAction recreated = LabelActions.ForRecord(
+            new StrongReference(earlier.SourceUri, new Cid(RecreatedPostCid)),
+            earlier.SourceSequence + 1,
+            options.Did,
+            options.Labeler!) with
+        {
+            Status = "uncertain"
+        };
+        FakeClient client = new(Success(recreated), Success(earlier));
+        IssueLabelActionHandler handler = new(
+            options,
+            new FakeFactory(client),
+            NullLogger<IssueLabelActionHandler>.Instance);
+
+        handler.Validate(recreated);
+        await Assert.ThrowsAsync<RemoteFailureException>(() =>
+            handler.ReconcileAsync(recreated, new FakeRemote(), CancellationToken.None));
+
+        Assert.Equal(0, client.Issuances);
+    }
+
+    /// <summary>Uses the unchanged saved operation when the legacy receipt cannot confirm the exact post version.</summary>
+    [Fact]
+    public async Task LegacyPostReceiptRequiresResubmittingSavedIntent()
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction action = LegacyPostAction(options);
+        FakeClient client = new(Success(action), Success(action));
+        IssueLabelActionHandler handler = new(
+            options,
+            new FakeFactory(client),
+            NullLogger<IssueLabelActionHandler>.Instance);
+        FakeRemote remote = new();
+
+        handler.Validate(action);
+        Assert.Null(await handler.ReconcileAsync(action, remote, CancellationToken.None));
+        BotActionResult issued = await handler.ExecuteAsync(action, remote, CancellationToken.None);
+
+        Assert.True(issued.Succeeded);
+        Assert.Equal(LegacyPostOperationId, client.IssuedOperationId);
+        Assert.Equal(new Cid(TestRecords.CidValue), client.Target?.Cid);
+    }
+
+    /// <summary>Keeps legacy receipts uncertain when resubmitting the saved intent is no longer allowed.</summary>
+    /// <param name="deleted">Whether deletion, rather than author exclusion, prevents issuance.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LegacyPostReceiptDoesNotBypassExclusionOrDeletion(bool deleted)
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction action = LegacyPostAction(options) with { TargetDeleted = deleted };
+        if (!deleted)
+        {
+            options.NeverReplyToDids = [TestRecords.AuthorDid];
+        }
+
+        FakeClient client = new(Success(action), Success(action));
+        IssueLabelActionHandler handler = new(
+            options,
+            new FakeFactory(client),
+            NullLogger<IssueLabelActionHandler>.Instance);
+
+        await Assert.ThrowsAsync<RemoteFailureException>(() =>
+            handler.ReconcileAsync(action, new FakeRemote(), CancellationToken.None));
+
         Assert.Equal(0, client.Issuances);
     }
 
@@ -248,6 +331,25 @@ public sealed class IssueLabelActionHandlerTests
             .Evaluate(TestRecords.Event(), TestRecords.Start)
             .Single(action => action.ActionKind == "issue-label" && action.ActionKey == actionKey);
 
+    /// <summary>Creates an uncertain post label using the identifier saved before post IDs included the CID.</summary>
+    /// <param name="options">The bot settings that own the label action.</param>
+    /// <returns>The persisted legacy intent.</returns>
+    private static BotAction LegacyPostAction(BotOptions options)
+    {
+        BotAction action = LabelAction(options, "post");
+        LabelActionPayload payload = JsonSerializer.Deserialize(
+            action.RecordJson,
+            MaddyBotJsonContext.Default.LabelActionPayload)!;
+
+        return action with
+        {
+            Status = "uncertain",
+            RecordJson = JsonSerializer.Serialize(
+                payload with { OperationId = LegacyPostOperationId },
+                MaddyBotJsonContext.Default.LabelActionPayload)
+        };
+    }
+
     /// <summary>Creates a successful remote result for the specified durable action.</summary>
     /// <param name="action">The action whose operation identifier is acknowledged.</param>
     /// <returns>A success response with a confirmed receipt.</returns>
@@ -257,7 +359,7 @@ public sealed class IssueLabelActionHandlerTests
             HttpStatusCode.OK,
             null,
             new LabelerOperationReceipt(
-                System.Text.Json.JsonSerializer.Deserialize(
+                JsonSerializer.Deserialize(
                     action.RecordJson,
                     MaddyBotJsonContext.Default.LabelActionPayload)!.OperationId,
                 42));
@@ -277,6 +379,9 @@ public sealed class IssueLabelActionHandlerTests
     {
         /// <summary>Gets the number of issuance requests.</summary>
         public int Issuances { get; private set; }
+
+        /// <summary>Gets the operation identifier sent to the labeler.</summary>
+        public string? IssuedOperationId { get; private set; }
 
         /// <summary>Gets the submitted label target.</summary>
         public LabelTarget? Target { get; private set; }
@@ -310,6 +415,7 @@ public sealed class IssueLabelActionHandlerTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             Issuances++;
+            IssuedOperationId = operationId;
             Target = target;
             Value = value;
             Reason = reason;
