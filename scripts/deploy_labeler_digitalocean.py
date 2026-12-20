@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from urllib.parse import urljoin, urlsplit
 
 REPOSITORY = "maddybot-labeler"
 # The operator Privacy page says the service and its database are hosted in the United
@@ -30,8 +31,8 @@ UNCERTAIN_WRITE = (
     "no automatic retry or rollback was submitted."
 )
 VERIFICATION_FAILED = (
-    "Labeler update accepted; verification failed. "
-    "Inspect App Platform; no automatic retry or rollback was submitted"
+    "Labeler update accepted; verification failed. Inspect App Platform Networking and Activity "
+    "before retrying; no automatic retry or rollback was submitted."
 )
 
 
@@ -110,15 +111,78 @@ def database_cluster(spec):
 
 def require_us_database(token, cluster_name):
     """Fail closed unless the attached managed database cluster is in a US datacenter."""
-    matches = [
-        d for d in api(token, "/databases").get("databases", [])
-        if isinstance(d, dict) and d.get("name") == cluster_name
-    ]
+    matches = []
+    path = "/databases"
+    visited = set()
+
+    while path is not None:
+        if path in visited:
+            raise ValueError("No update submitted: the database list repeated a pagination link.")
+        visited.add(path)
+
+        response = api(token, path)
+        databases = response.get("databases") if isinstance(response, dict) else None
+        if not isinstance(databases, list):
+            raise ValueError("No update submitted: the database list response was malformed.")
+        matches.extend(
+            d for d in databases if isinstance(d, dict) and d.get("name") == cluster_name
+        )
+        path = next_database_page(response)
+
     if len(matches) != 1 or not US_DATABASE_REGION.fullmatch(str(matches[0].get("region", ""))):
         raise ValueError(
             "No update submitted: the labeler's managed database cluster must be uniquely visible "
             "and in a US datacenter to match its Privacy notice. Ensure the token has database:read."
         )
+
+
+def next_database_page(response):
+    """Return a validated DigitalOcean database-list page path, or None when exhausted."""
+    links = response.get("links", {})
+    if links is None:
+        links = {}
+    if not isinstance(links, dict):
+        raise ValueError("No update submitted: the database pagination response was malformed.")
+
+    pages = links.get("pages", {})
+    if pages is None:
+        pages = {}
+    if not isinstance(pages, dict):
+        raise ValueError("No update submitted: the database pagination response was malformed.")
+
+    next_url = pages.get("next")
+    if next_url is None:
+        return None
+    if not isinstance(next_url, str) or not next_url:
+        raise ValueError("No update submitted: the database pagination link was malformed.")
+
+    try:
+        parsed = urlsplit(urljoin("https://api.digitalocean.com/v2/databases", next_url))
+    except ValueError:
+        raise ValueError("No update submitted: the database pagination link was invalid.") from None
+
+    if (
+        parsed.scheme != "https"
+        or parsed.netloc.lower() != "api.digitalocean.com"
+        or parsed.path != "/v2/databases"
+        or not parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("No update submitted: the database pagination link was invalid.")
+
+    return "/databases?" + parsed.query
+
+
+def verification_read(token, path, key, description):
+    """Read one post-write verification resource without exposing provider response details."""
+    try:
+        response = api(token, path)
+        value = response.get(key) if isinstance(response, dict) else None
+        if not isinstance(value, dict):
+            raise ValueError("The verification response was malformed.")
+        return value
+    except Exception:
+        raise RuntimeError(f"{VERIFICATION_FAILED} Could not read {description}.") from None
 
 
 def updated_spec(app, service_name, registry, digest):
@@ -207,14 +271,23 @@ def deploy(token, app_id, service_name, registry, digest):
 
     deadline = time.monotonic() + 1200
     while time.monotonic() < deadline:
-        deployment = api(token, path + "/deployments/" + deployment_id)["deployment"]
+        deployment = verification_read(
+            token,
+            path + "/deployments/" + deployment_id,
+            "deployment",
+            "the deployment status.",
+        )
         require_vpc(deployment.get("spec"), VERIFICATION_FAILED, fetched_vpc)
-        phase = deployment["phase"]
+        phase = deployment.get("phase")
+        if not isinstance(phase, str):
+            raise RuntimeError(f"{VERIFICATION_FAILED} The deployment phase was malformed.")
         print("Deployment phase: " + phase, flush=True)
         if phase == "ACTIVE":
-            current = api(token, path)["app"]
+            current = verification_read(token, path, "app", "the current app configuration.")
             require_vpc(current.get("spec"), VERIFICATION_FAILED, fetched_vpc)
-            active = current.get("active_deployment") or {}
+            active = current.get("active_deployment")
+            if not isinstance(active, dict):
+                raise RuntimeError(f"{VERIFICATION_FAILED} The active deployment was unavailable.")
             require_vpc(active.get("spec"), VERIFICATION_FAILED, fetched_vpc)
             if active.get("id") != deployment_id:
                 raise RuntimeError(f"{VERIFICATION_FAILED}: deployment was superseded.")

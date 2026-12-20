@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 using idunno.AtProto;
+using idunno.Bluesky.Graph;
 
 using Xunit;
 
@@ -71,5 +72,31 @@ public sealed class LabelBackfillTests
         InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => options.ValidateBackfill());
 
         Assert.Contains("owned by Bot:Did", error.Message);
+    }
+
+    /// <summary>Allows only the curation-list purpose for account backfill.</summary>
+    [Fact]
+    public void ValidateListPurpose_CurateList_AllowsBackfill()
+    {
+        LabelBackfill.ValidateListPurpose(ListPurpose.CurateList);
+    }
+
+    /// <summary>Rejects moderation and reference lists before their members can be labeled.</summary>
+    [Fact]
+    public void ValidateListPurpose_ModList_RejectsBackfill()
+    {
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(
+            () => LabelBackfill.ValidateListPurpose(ListPurpose.ModList));
+
+        Assert.Contains("curation list", error.Message);
+    }
+
+    /// <summary>Classifies timeouts and incomplete remote receipts as retryable failures.</summary>
+    [Fact]
+    public void IsRemoteFailure_TimeoutOrIncompleteReceipt_IsRetryable()
+    {
+        Assert.True(LabelBackfill.IsRemoteFailure(new TaskCanceledException()));
+        Assert.True(LabelBackfill.IsRemoteFailure(new InvalidDataException()));
+        Assert.False(LabelBackfill.IsRemoteFailure(new InvalidOperationException()));
     }
 }

@@ -362,8 +362,8 @@ internal sealed class IssueLabelActionHandler(
     /// <param name="exception">The exception raised by the remote client.</param>
     /// <returns><see langword="true"/> when the exception represents a remote call failure.</returns>
     private static bool IsRemoteFailure(Exception exception) =>
-        exception is HttpRequestException or TimeoutException or IOException or
-            AtProtoHttpRequestException or AuthenticationRequiredException;
+        exception is HttpRequestException or TimeoutException or IOException or OperationCanceledException or
+            AtProtoHttpRequestException or AuthenticationRequiredException or InvalidDataException;
 
     /// <summary>Logs a remote exception while preserving its stack and inner exception details.</summary>
     /// <param name="action">The durable intent being processed.</param>

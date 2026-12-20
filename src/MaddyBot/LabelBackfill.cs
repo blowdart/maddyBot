@@ -85,6 +85,8 @@ internal static class LabelBackfill
                 throw new InvalidDataException("The list response succeeded without a page.");
             }
 
+            ValidateListPurpose(page.List.Purpose);
+
             foreach (ListItemView member in page)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -133,6 +135,17 @@ internal static class LabelBackfill
         Console.WriteLine(apply
             ? $"Backfill complete: {candidates} eligible accounts, {issued} labels confirmed."
             : $"Dry run complete: {candidates} eligible accounts would receive {labelerOptions.LabelValue}.");
+    }
+
+    /// <summary>Requires the configured list to be a curation list before using its members.</summary>
+    /// <param name="purpose">The purpose declared by the list record.</param>
+    /// <exception cref="InvalidOperationException">The list is for moderation or reference rather than curation.</exception>
+    internal static void ValidateListPurpose(ListPurpose purpose)
+    {
+        if (purpose != ListPurpose.CurateList)
+        {
+            throw new InvalidOperationException("The configured naughty-step list must be a curation list.");
+        }
     }
 
     /// <summary>Retries a stable label operation with backoff until the host confirms it.</summary>
@@ -249,7 +262,7 @@ internal static class LabelBackfill
     /// <summary>Identifies remote failures that can safely retry the same operation identifier.</summary>
     /// <param name="exception">The exception raised by an SDK request.</param>
     /// <returns><see langword="true"/> when retrying the unchanged intent is safe.</returns>
-    private static bool IsRemoteFailure(Exception exception) =>
-        exception is HttpRequestException or TimeoutException or IOException or
-            AtProtoHttpRequestException or AuthenticationRequiredException;
+    internal static bool IsRemoteFailure(Exception exception) =>
+        exception is HttpRequestException or TimeoutException or IOException or OperationCanceledException or
+            AtProtoHttpRequestException or AuthenticationRequiredException or InvalidDataException;
 }

@@ -1,6 +1,7 @@
 // Copyright (c) Barry Dorrans. All rights reserved.
 // Licensed under the MIT License.
 
+using System.IO;
 using System.Net;
 
 using idunno.AtProto;
@@ -109,6 +110,82 @@ public sealed class IssueLabelActionHandlerTests
         Assert.Equal(0, client.Issuances);
     }
 
+    /// <summary>Classifies an incomplete issuance receipt as a retryable remote failure.</summary>
+    [Fact]
+    public async Task RetriesIncompleteIssuanceReceipt()
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction action = LabelAction(options, "account");
+        FakeClient client = new(Success(action), issueException: new InvalidDataException("incomplete receipt"));
+        IssueLabelActionHandler handler = new(
+            options,
+            new FakeFactory(client),
+            NullLogger<IssueLabelActionHandler>.Instance);
+
+        RemoteFailureException error = await Assert.ThrowsAsync<RemoteFailureException>(() =>
+            handler.ExecuteAsync(action, new FakeRemote(), CancellationToken.None));
+
+        Assert.IsType<InvalidDataException>(error.InnerException);
+        Assert.Equal(1, client.Issuances);
+    }
+
+    /// <summary>Classifies an incomplete reconciliation receipt as a retryable remote failure.</summary>
+    [Fact]
+    public async Task RetriesIncompleteReconciliationReceipt()
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction action = LabelAction(options, "account") with { Status = "uncertain" };
+        FakeClient client = new(
+            Success(action),
+            receiptException: new InvalidDataException("incomplete receipt"));
+        IssueLabelActionHandler handler = new(
+            options,
+            new FakeFactory(client),
+            NullLogger<IssueLabelActionHandler>.Instance);
+
+        RemoteFailureException error = await Assert.ThrowsAsync<RemoteFailureException>(() =>
+            handler.ReconcileAsync(action, new FakeRemote(), CancellationToken.None));
+
+        Assert.IsType<InvalidDataException>(error.InnerException);
+        Assert.Equal(0, client.Issuances);
+    }
+
+    /// <summary>Classifies an HTTP timeout as retryable when the worker token remains active.</summary>
+    [Fact]
+    public async Task RetriesHttpTimeoutWithoutCancellingWorker()
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction action = LabelAction(options, "account");
+        FakeClient client = new(Success(action), issueException: new TaskCanceledException());
+        IssueLabelActionHandler handler = new(
+            options,
+            new FakeFactory(client),
+            NullLogger<IssueLabelActionHandler>.Instance);
+
+        await Assert.ThrowsAsync<RemoteFailureException>(() =>
+            handler.ExecuteAsync(action, new FakeRemote(), CancellationToken.None));
+
+        Assert.Equal(1, client.Issuances);
+    }
+
+    /// <summary>Preserves intentional cancellation instead of retrying it as a timeout.</summary>
+    [Fact]
+    public async Task PropagatesWorkerCancellation()
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction action = LabelAction(options, "account");
+        FakeClient client = new(Success(action), issueException: new TaskCanceledException());
+        IssueLabelActionHandler handler = new(
+            options,
+            new FakeFactory(client),
+            NullLogger<IssueLabelActionHandler>.Instance);
+        using CancellationTokenSource cancellation = new();
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            handler.ExecuteAsync(action, new FakeRemote(), cancellation.Token));
+    }
+
     /// <summary>Rejects an excluded author only after a missing uncertain operation is confirmed.</summary>
     [Fact]
     public async Task RejectsExcludedAuthorAfterConfirmedMissingReceipt()
@@ -194,7 +271,9 @@ public sealed class IssueLabelActionHandlerTests
     /// <summary>Records label requests and returns the predetermined protocol result.</summary>
     private sealed class FakeClient(
         LabelerOperationResult issueResult,
-        LabelerOperationResult? receiptResult = null) : ILabelerClient
+        LabelerOperationResult? receiptResult = null,
+        Exception? issueException = null,
+        Exception? receiptException = null) : ILabelerClient
     {
         /// <summary>Gets the number of issuance requests.</summary>
         public int Issuances { get; private set; }
@@ -211,8 +290,15 @@ public sealed class IssueLabelActionHandlerTests
         /// <inheritdoc/>
         public Task<LabelerOperationResult> GetReceiptAsync(
             string operationId,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(receiptResult ?? Failure(HttpStatusCode.NotFound));
+            CancellationToken cancellationToken)
+        {
+            if (receiptException is not null)
+            {
+                return Task.FromException<LabelerOperationResult>(receiptException);
+            }
+
+            return Task.FromResult(receiptResult ?? Failure(HttpStatusCode.NotFound));
+        }
 
         /// <inheritdoc/>
         public Task<LabelerOperationResult> IssueLabelAsync(
@@ -227,6 +313,11 @@ public sealed class IssueLabelActionHandlerTests
             Target = target;
             Value = value;
             Reason = reason;
+
+            if (issueException is not null)
+            {
+                return Task.FromException<LabelerOperationResult>(issueException);
+            }
 
             return Task.FromResult(issueResult);
         }

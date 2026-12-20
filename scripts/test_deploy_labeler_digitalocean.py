@@ -234,6 +234,53 @@ class LabelerReleaseTests(unittest.TestCase):
                     deploy()
                 self.assert_update_count(api, 0)
 
+    @patch.object(release, "api")
+    def test_follows_database_pages_before_checking_cluster_visibility(self, api):
+        spec = release.updated_spec(app(), "labeler", REGISTRY, DIGEST)
+        responses = active_responses(spec)
+        responses[1] = {
+            "databases": [{"name": "other-db", "region": "fra1"}],
+            "links": {"pages": {"next": "https://api.digitalocean.com/v2/databases?page=2"}},
+        }
+        responses.insert(2, {"databases": [{"name": "maddybot-db", "region": "nyc3"}]})
+        api.side_effect = responses
+
+        deploy()
+
+        database_paths = [
+            call.args[1] for call in api.call_args_list if call.args[1].startswith("/databases")
+        ]
+        self.assertEqual(["/databases", "/databases?page=2"], database_paths)
+        self.assert_update_count(api, 1)
+
+    @patch.object(release, "api")
+    def test_invalid_or_repeated_database_page_never_sends_update(self, api):
+        cases = (
+            [
+                {
+                    "databases": [],
+                    "links": {"pages": {"next": "https://example.test/v2/databases?page=2"}},
+                }
+            ],
+            [
+                {
+                    "databases": [],
+                    "links": {"pages": {"next": "https://api.digitalocean.com/v2/databases?page=2"}},
+                },
+                {
+                    "databases": [],
+                    "links": {"pages": {"next": "https://api.digitalocean.com/v2/databases?page=2"}},
+                },
+            ],
+        )
+        for pages in cases:
+            with self.subTest(pages=pages):
+                api.reset_mock()
+                api.side_effect = [{"app": app()}] + pages
+                with self.assertRaisesRegex(ValueError, "pagination"):
+                    deploy()
+                self.assert_update_count(api, 0)
+
     def test_rejects_invalid_digest(self):
         for digest in ("latest", "sha256:" + "B" * 64, "sha256:" + "b" * 63):
             with self.subTest(digest=digest), self.assertRaises(ValueError):
@@ -263,6 +310,25 @@ class LabelerReleaseTests(unittest.TestCase):
                     "secret-response-fragment",
                     "".join(traceback.format_exception(caught.exception)),
                 )
+
+    @patch.object(release, "api")
+    def test_post_write_read_failures_report_accepted_update_guidance(self, api):
+        spec = release.updated_spec(app(), "labeler", REGISTRY, DIGEST)
+        for index in (4, 5):
+            for outcome in (RuntimeError("secret-response-fragment"), {}):
+                with self.subTest(index=index, outcome=type(outcome).__name__):
+                    responses = active_responses(spec)
+                    responses[index] = outcome
+                    api.reset_mock()
+                    api.side_effect = responses
+                    with self.assertRaisesRegex(RuntimeError, "update accepted; verification failed") as caught:
+                        deploy()
+                    self.assertIn("Networking and Activity", str(caught.exception))
+                    self.assertNotIn(
+                        "secret-response-fragment",
+                        "".join(traceback.format_exception(caught.exception)),
+                    )
+                    self.assert_update_count(api, 1)
 
     @patch.object(release.urllib.request, "urlopen")
     def test_response_read_failures_hide_response_content(self, urlopen):
