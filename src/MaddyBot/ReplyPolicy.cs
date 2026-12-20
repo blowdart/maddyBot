@@ -18,9 +18,9 @@ namespace MaddyBot;
 // This is the main customization point: decide whether a post matches and, if so, build
 // the reply to save. Start with Bot:WatchPhrases and Bot:Replies in appsettings.json;
 // change the marked sections below when configuration alone cannot express your bot's rules.
-// Return null for no reaction, or the complete saved reply.
+// Return null for no reaction, or the complete saved action batch.
 // Do not publish anything here: the reader must save the work before sending can begin.
-/// <summary>Selects sample-specific matching posts and constructs complete replies without performing remote writes.</summary>
+/// <summary>Selects sample-specific matching posts and constructs complete action batches without performing remote writes.</summary>
 internal static partial class ReplyPolicy
 {
     /// <summary>Provides the generated separator matcher shared by post and configured-phrase normalization.</summary>
@@ -148,8 +148,8 @@ internal static partial class ReplyPolicy
         (JsonTypeInfo<Post>)BlueskyJsonSerializerOptions.Default.GetTypeInfo(typeof(Post));
 }
 
-/// <summary>Batches the sample's reply and optional author-list action for the SDK.</summary>
-/// <param name="options">The configured matching, reply, and list settings.</param>
+/// <summary>Batches the sample's reply, optional list addition, and configured label actions for the SDK.</summary>
+/// <param name="options">The configured matching, reply, list, and label settings.</param>
 /// <param name="logger">The logger for malformed source records.</param>
 internal sealed partial class MaddyReplyPolicy(
     BotOptions options,
@@ -181,22 +181,45 @@ internal sealed partial class MaddyReplyPolicy(
             return [];
         }
 
-        if (options.NaughtyStepListUri is not { } listUri)
+        List<BotAction> actions = [reply];
+
+        if (options.NaughtyStepListUri is { } listUri)
         {
-            return [reply];
-        }
+            StrongReference parent = source
+                ?? throw new InvalidOperationException("A saved reply has no source reference.");
 
-        StrongReference parent = source
-            ?? throw new InvalidOperationException("A saved reply has no source reference.");
-
-        return
-        [
-            reply,
-            BotActions.AddAuthorToList(
+            actions.Add(BotActions.AddAuthorToList(
                 parent,
                 reply.SourceSequence,
-                new AtUri(listUri))
-        ];
+                new AtUri(listUri)));
+        }
+
+        if (options.Labeler is { } labelerOptions)
+        {
+            StrongReference parent = source
+                ?? throw new InvalidOperationException("A matched post has no source reference.");
+
+            if (labelerOptions.LabelAuthors)
+            {
+                actions.Add(LabelActions.ForAccount(
+                    parent,
+                    reply.SourceSequence,
+                    parent.Uri.Authority.ToString(),
+                    options.Did,
+                    labelerOptions));
+            }
+
+            if (labelerOptions.LabelPosts)
+            {
+                actions.Add(LabelActions.ForRecord(
+                    parent,
+                    reply.SourceSequence,
+                    options.Did,
+                    labelerOptions));
+            }
+        }
+
+        return actions;
     }
 
     /// <summary>Logs the source record identity while leaving skip auditing and progress to the SDK.</summary>

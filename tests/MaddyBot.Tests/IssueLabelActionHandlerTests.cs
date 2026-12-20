@@ -1,0 +1,302 @@
+// Copyright (c) Barry Dorrans. All rights reserved.
+// Licensed under the MIT License.
+
+using System.Net;
+
+using idunno.AtProto;
+using idunno.AtProto.Repo;
+using idunno.Bluesky;
+using idunno.Bluesky.BotSdk;
+using idunno.Bluesky.Feed;
+using idunno.Bluesky.Labeler;
+using idunno.Bluesky.Labeler.Agent;
+
+using Microsoft.Extensions.Logging.Abstractions;
+
+using Xunit;
+
+namespace MaddyBot.Tests;
+
+/// <summary>Checks durable label issuance and host refusal handling without remote services.</summary>
+public sealed class IssueLabelActionHandlerTests
+{
+    /// <summary>Issues the saved label target through the injected client without reply preflight reads.</summary>
+    [Fact]
+    public async Task ExecutesLabelActionWithoutReplyTargetRead()
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction action = LabelAction(options, "account");
+        FakeClient client = new(Success(action));
+        FakeRemote remote = new();
+        FakeFactory factory = new(client);
+        IssueLabelActionHandler handler = new(options, factory, NullLogger<IssueLabelActionHandler>.Instance);
+
+        handler.Validate(action);
+        BotActionResult result = await handler.ExecuteAsync(action, remote, CancellationToken.None);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal("labeler-sequence:42", result.RemoteReference);
+        Assert.Equal(1, client.Issuances);
+        Assert.Equal(0, remote.TargetReads);
+        Assert.Equal("not-dotnet-aspire", client.Value);
+        Assert.Equal("Matched the configured .NET Aspire watch phrase.", client.Reason);
+        Assert.Equal(LabelTargetKind.Account, client.Target!.Kind);
+        Assert.Equal(new Did(TestRecords.AuthorDid), client.Target.Repository);
+        Assert.Null(client.Target.RecordUri);
+        Assert.Equal(new Uri("https://labels.example.test/"), factory.Service);
+        Assert.Equal(new Did(TestRecords.BotDid), factory.IssuerDid);
+    }
+
+    /// <summary>Retries host refusals through the runtime's durable backoff path.</summary>
+    [Fact]
+    public async Task RetriesHostRefusal()
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction action = LabelAction(options, "post");
+        FakeClient client = new(Failure(HttpStatusCode.Forbidden));
+        FakeRemote remote = new();
+        IssueLabelActionHandler handler = new(
+            options,
+            new FakeFactory(client),
+            NullLogger<IssueLabelActionHandler>.Instance);
+
+        await Assert.ThrowsAsync<RemoteFailureException>(() =>
+            handler.ExecuteAsync(action, remote, CancellationToken.None));
+
+        Assert.Equal(1, client.Issuances);
+        Assert.Equal(LabelTargetKind.Record, client.Target!.Kind);
+        Assert.Equal(action.SourceUri.ToString(), client.Target.RecordUri?.ToString());
+        Assert.Equal(TestRecords.CidValue, client.Target.Cid?.ToString());
+        Assert.Equal(0, remote.TargetReads);
+    }
+
+    /// <summary>Retries even protocol refusals that identify invalid or conflicting label intents.</summary>
+    [Theory]
+    [InlineData("InvalidRequest")]
+    [InlineData("IdempotencyConflict")]
+    public async Task RetriesInvalidOrConflictingHostRefusal(string error)
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction action = LabelAction(options, "account");
+        FakeClient client = new(Failure(HttpStatusCode.BadRequest, error));
+        IssueLabelActionHandler handler = new(
+            options,
+            new FakeFactory(client),
+            NullLogger<IssueLabelActionHandler>.Instance);
+
+        await Assert.ThrowsAsync<RemoteFailureException>(() =>
+            handler.ExecuteAsync(action, new FakeRemote(), CancellationToken.None));
+
+        Assert.Equal(1, client.Issuances);
+    }
+
+    /// <summary>Recognizes a previously accepted label before retrying an uncertain action.</summary>
+    [Fact]
+    public async Task ReconcilesUncertainLabelFromReceipt()
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction action = LabelAction(options, "account") with { Status = "uncertain" };
+        FakeClient client = new(Success(action), Success(action));
+        IssueLabelActionHandler handler = new(
+            options,
+            new FakeFactory(client),
+            NullLogger<IssueLabelActionHandler>.Instance);
+
+        BotActionResult? result = await handler.ReconcileAsync(action, new FakeRemote(), CancellationToken.None);
+
+        Assert.True(result!.Succeeded);
+        Assert.Equal("labeler-sequence:42", result.RemoteReference);
+        Assert.Equal(0, client.Issuances);
+    }
+
+    /// <summary>Rejects an excluded author only after a missing uncertain operation is confirmed.</summary>
+    [Fact]
+    public async Task RejectsExcludedAuthorAfterConfirmedMissingReceipt()
+    {
+        BotOptions options = OptionsWithLabeler();
+        options.NeverReplyToDids = [TestRecords.AuthorDid];
+        BotAction action = LabelAction(OptionsWithLabeler(), "account") with { Status = "uncertain" };
+        FakeClient client = new(
+            Success(action),
+            new(false, HttpStatusCode.NotFound, "OperationNotFound", null));
+        IssueLabelActionHandler handler = new(
+            options,
+            new FakeFactory(client),
+            NullLogger<IssueLabelActionHandler>.Instance);
+
+        BotActionResult? result = await handler.ReconcileAsync(action, new FakeRemote(), CancellationToken.None);
+
+        Assert.False(result!.Succeeded);
+        Assert.Equal("excluded author", result.Reason);
+        Assert.Equal(0, client.Issuances);
+    }
+
+    /// <summary>Rejects excluded authors before creating a labeler client.</summary>
+    [Fact]
+    public async Task SkipsExcludedAuthor()
+    {
+        BotOptions options = OptionsWithLabeler();
+        options.NeverReplyToDids = [TestRecords.AuthorDid];
+        BotAction action = LabelAction(OptionsWithLabeler(), "account");
+        FakeRemote remote = new();
+        FakeFactory factory = new(new FakeClient(Success(action)));
+        IssueLabelActionHandler handler = new(options, factory, NullLogger<IssueLabelActionHandler>.Instance);
+
+        BotActionResult result = await handler.ExecuteAsync(action, remote, CancellationToken.None);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(0, factory.Creations);
+    }
+
+    /// <summary>Creates the configured labeler options used by focused handler cases.</summary>
+    /// <returns>A valid test configuration.</returns>
+    private static BotOptions OptionsWithLabeler()
+    {
+        BotOptions options = TestRecords.Options();
+        options.Labeler = new BotLabelerOptions
+        {
+            Service = "https://labels.example.test"
+        };
+        options.Validate();
+
+        return options;
+    }
+
+    /// <summary>Builds one durable label action from the same matching policy used by the reader.</summary>
+    /// <param name="options">The bot settings that own the label action.</param>
+    /// <param name="actionKey">The label target key.</param>
+    /// <returns>The matching account or record label action.</returns>
+    private static BotAction LabelAction(BotOptions options, string actionKey) =>
+        new MaddyReplyPolicy(options, NullLogger<MaddyReplyPolicy>.Instance)
+            .Evaluate(TestRecords.Event(), TestRecords.Start)
+            .Single(action => action.ActionKind == "issue-label" && action.ActionKey == actionKey);
+
+    /// <summary>Creates a successful remote result for the specified durable action.</summary>
+    /// <param name="action">The action whose operation identifier is acknowledged.</param>
+    /// <returns>A success response with a confirmed receipt.</returns>
+    private static LabelerOperationResult Success(BotAction action) =>
+        new(
+            true,
+            HttpStatusCode.OK,
+            null,
+            new LabelerOperationReceipt(
+                System.Text.Json.JsonSerializer.Deserialize(
+                    action.RecordJson,
+                    MaddyBotJsonContext.Default.LabelActionPayload)!.OperationId,
+                42));
+
+    /// <summary>Creates a refusal result from the labeler host.</summary>
+    /// <param name="statusCode">The HTTP status returned by the host.</param>
+    /// <returns>A failed protocol response without a receipt.</returns>
+    private static LabelerOperationResult Failure(HttpStatusCode statusCode, string? error = null) =>
+        new(false, statusCode, error, null);
+
+    /// <summary>Records label requests and returns the predetermined protocol result.</summary>
+    private sealed class FakeClient(
+        LabelerOperationResult issueResult,
+        LabelerOperationResult? receiptResult = null) : ILabelerClient
+    {
+        /// <summary>Gets the number of issuance requests.</summary>
+        public int Issuances { get; private set; }
+
+        /// <summary>Gets the submitted label target.</summary>
+        public LabelTarget? Target { get; private set; }
+
+        /// <summary>Gets the submitted label value.</summary>
+        public string? Value { get; private set; }
+
+        /// <summary>Gets the saved audit reason.</summary>
+        public string? Reason { get; private set; }
+
+        /// <inheritdoc/>
+        public Task<LabelerOperationResult> GetReceiptAsync(
+            string operationId,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(receiptResult ?? Failure(HttpStatusCode.NotFound));
+
+        /// <inheritdoc/>
+        public Task<LabelerOperationResult> IssueLabelAsync(
+            string operationId,
+            LabelTarget target,
+            string value,
+            string reason,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Issuances++;
+            Target = target;
+            Value = value;
+            Reason = reason;
+
+            return Task.FromResult(issueResult);
+        }
+
+        /// <inheritdoc/>
+        public void Dispose()
+        {
+        }
+    }
+
+    /// <summary>Captures the client-factory arguments without requiring an authenticated agent.</summary>
+    private sealed class FakeFactory(FakeClient client) : ILabelerClientFactory
+    {
+        /// <summary>Gets the number of created clients.</summary>
+        public int Creations { get; private set; }
+
+        /// <summary>Gets the configured labeler origin.</summary>
+        public Uri? Service { get; private set; }
+
+        /// <summary>Gets the configured label issuer DID.</summary>
+        public Did? IssuerDid { get; private set; }
+
+        /// <inheritdoc/>
+        public ILabelerClient Create(IBotActionRemote remote, Uri service, Did issuerDid)
+        {
+            Creations++;
+            Service = service;
+            IssuerDid = issuerDid;
+
+            return client;
+        }
+    }
+
+    /// <summary>Provides the bot identity and counts target reads, which labels must not require.</summary>
+    private sealed class FakeRemote : IBotActionRemote
+    {
+        /// <summary>Gets the number of source-target reads.</summary>
+        public int TargetReads { get; private set; }
+
+        /// <inheritdoc/>
+        public BlueskyAgent Agent => throw new NotSupportedException();
+
+        /// <inheritdoc/>
+        public string BotDid { get; } = TestRecords.BotDid;
+
+        /// <inheritdoc/>
+        public Task<string?> FindRecordAsync(BotAction action, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        /// <inheritdoc/>
+        public Task<BotActionResult> CreateRecordAsync(BotAction action, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        /// <inheritdoc/>
+        public Task<PostView?> TargetAsync(AtUri uri, CancellationToken cancellationToken)
+        {
+            TargetReads++;
+            throw new NotSupportedException();
+        }
+
+        /// <inheritdoc/>
+        public Task<bool> HasBookmarkAsync(AtUri uri, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        /// <inheritdoc/>
+        public Task CreateBookmarkAsync(StrongReference subject, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        /// <inheritdoc/>
+        public Task<string?> FindListMemberAsync(AtUri listUri, Did author, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+    }
+}

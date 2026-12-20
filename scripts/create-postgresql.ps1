@@ -11,12 +11,12 @@ param(
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_.-]+$')]
     [string] $ContainerName = 'maddybot-postgres',
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_.-]+$')]
-    [string] $VolumeName = 'maddybot-postgres16'
+    [string] $VolumeName = 'maddybot-postgres18'
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
-$PostgreSqlMajor = 16 # Match the hosted database's major version for local development.
+$PostgreSqlMajor = 18 # Match the hosted database's major version for local development.
 
 $engineName = switch ($HostType) {
     'Docker' { 'docker' }

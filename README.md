@@ -8,6 +8,10 @@ Jetstream v2 for posts mentioning `.NET Aspire` and replies:
 
 > It's just "Aspire" 🤬
 
+When configured with a labeler service, it also applies the
+`not-dotnet-aspire` label to the matching post version and its author. Labeling
+is disabled unless `Bot:Labeler` is configured.
+
 You can change the phrases and replies without touching C#. Matching ignores
 case and accepts `.NET` or `dotnet`, with spaces, tabs, hyphens, or underscores
 between words. The [matching details](#watch-phrases-replies-and-exclusions)
@@ -37,16 +41,17 @@ supplies the phrase matching, reply text, and tags.
 |---|---|
 | `idunno.Bluesky.BotSdk` | Hosted workers, durable actions, authentication, replay recovery, diagnostics, and health probes. |
 | `idunno.Bluesky.BotSdk.PostgreSQL` | PostgreSQL storage, schema initialization/migration, and the host-owned connection pool. |
+| `idunno.Bluesky.Labeler.Agent` | Remote durable label issuance through the bot's authenticated, protected account agent. |
 | `idunno.AtProto` and `idunno.Bluesky` | Protocol and Bluesky types used by the application and its policy. |
 
 Here's where to look in `src\MaddyBot`:
 
 | File or type | What it does |
 |---|---|
-| `BotOptions` | Adds watch phrases, reply choices, an optional curation list, author exclusions, and database CA settings to the SDK options. |
-| `MaddyReplyPolicy` | Implements `IBotPolicy` to queue replies and optional list additions. |
+| `BotOptions` | Adds watch phrases, reply choices, optional list and label settings, author exclusions, and database CA settings to the SDK options. |
+| `MaddyReplyPolicy` | Implements `IBotPolicy` to queue replies and optional list and label actions. |
 | `Program.cs` | Loads configuration, handles command-line options, and hosts the status and health pages. |
-| `BotRegistration.cs` | Wires everything together, selects PostgreSQL storage, and wraps the reply handler so queued work respects author exclusions. |
+| `BotRegistration.cs` | Wires everything together, selects PostgreSQL storage, and registers the reply-exclusion and label handlers. |
 
 If you find a bug or need a feature in the runtime or storage provider,
 [open an issue in the SDK repository](https://github.com/blowdart/idunno.Bluesky/issues).
@@ -62,9 +67,12 @@ thread references here, then let retries reuse the saved content and record key.
 
 `AddBlueskyBot` automatically registers handlers for **replies, likes, reposts,
 private bookmarks, and adding the source author to an existing bot-owned curation
-list**. Application-defined actions use `BotActions.Create<TPayload>` and a
-singleton `IBotActionHandler`; see the [upstream guide](https://bluesky.idunno.dev/docs/bots/customBotActions.html).
-MaddyBot queues only replies by default. For a new
+list**. MaddyBot also registers its own label action handler, backed by
+`idunno.Bluesky.Labeler.Agent`. Application-defined actions use
+`BotActions.Create<TPayload>` and a singleton `IBotActionHandler`; see the
+[upstream guide](https://bluesky.idunno.dev/docs/bots/customBotActions.html).
+Without `Bot:Labeler`, MaddyBot queues only replies (and any configured list
+addition). For a new
 host, alternative storage providers, or custom provider contracts, follow the
 [upstream SDK guide](https://bluesky.idunno.dev/docs/bots/durableBotSdk.html).
 
@@ -93,6 +101,7 @@ in the code:
 | How a post counts as a match | The **CUSTOMIZE DETECTION** block in `src\MaddyBot\ReplyPolicy.cs`, inside `ReplyPolicy.Create()`. `NormalizePhrase()` defines the accepted separators and the `.NET`/`dotnet` alias; change those rules if they do not suit your bot. |
 | How to build a reply after a match, such as choosing text from the source post | The **CUSTOMIZE REPLY** block in `ReplyPolicy.Create()`, where `Post reply` is constructed. This runs before the reply is saved, not on each send attempt. |
 | Add matching authors to a curation list | Set `Bot:NaughtyStepListUri` to an existing bot-owned list's AT URI. |
+| Label matching post authors and exact post versions | Configure `Bot:Labeler:Service` and `Bot:Labeler:LabelValue`; see [Labeler actions](#labeler-actions). |
 | Add likes, reposts, or bookmarks | Adapt the policy to return more `BotAction` intents. See the [upstream SDK guide](https://bluesky.idunno.dev/docs/bots/durableBotSdk.html). No dispatcher changes are needed for built-in actions. |
 | Add an application-defined remote action | Implement `IBotActionHandler` and use `BotActions.Create<TPayload>`; see [Custom actions](https://bluesky.idunno.dev/docs/bots/customBotActions.html). Runtime sending and recovery remain package-owned. |
 | The HTTP application identity | The **CUSTOMIZE HTTP IDENTITY** comment in `src\MaddyBot\Program.cs`, above `httpUserAgent`. |
@@ -109,7 +118,7 @@ content, creation time, or thread references when retrying.
 
 Set `Bot:NaughtyStepListUri` (environment variable `Bot__NaughtyStepListUri`) to
 `at://<bot-did>/app.bsky.graph.list/<record-key>` for an existing curation list
-owned by `Bot:Did`. Leave the setting unset or null for replies only.
+owned by `Bot:Did`. Leave the setting unset or null to omit list additions.
 Each eligible match then queues a reply and an action to add the immediate
 source post's author to the list. The actions are sent independently; the list
 addition does not wait for the reply to succeed. Enabling this setting does not
@@ -117,6 +126,49 @@ revisit previously processed posts or change already queued actions.
 
 To add another built-in action, use the source reference returned by the
 reply helper and include the new action in the returned collection.
+### Labeler actions
+
+Labeling requires a separately deployed and configured labeler host and an
+active issuance policy for the bot's DID. Keep the bot labels disabled until
+the host, signing identity, policy, and public endpoints have been verified.
+Then set `Bot__Labeler__Service` to the root HTTPS origin and
+`Bot__Labeler__LabelValue` to `not-dotnet-aspire`. Author and post labels are
+enabled by default when the section is present; set
+`Bot__Labeler__LabelAuthors` or `Bot__Labeler__LabelPosts` to `false` to disable
+one target.
+
+Each match queues an account label and a CID-pinned post label alongside its
+reply/list actions. The post label applies to that precise record version,
+not later edits. The host recognizes an already-active matching label as a
+no-op. Labeling is independent of reply restrictions, but authors in
+`Bot:NeverReplyToDids` are excluded from both actions. A refusal is logged and
+retries the saved action with the runtime's durable backoff; a retry uses the
+same operation identifier and payload. The labeler agent makes a service-auth
+request and an issuance request per label, so labeling both targets adds
+requests to the account's existing rate budget.
+
+The label definition is created in the labeler's moderation policy, not in
+MaddyBot configuration. For this sample it should use the value
+`not-dotnet-aspire`, display name and description `Said .NET Aspire`, severity
+`inform`, no blurring, default user setting `warn`, and no expiry. Configure
+both account and `app.bsky.feed.post` record subjects. Record labels must retain
+the CID supplied by the bot. The host's Terms, Privacy, report, and appeal
+settings are separate from this policy.
+
+To preview account backfill candidates, configure `Bot:NaughtyStepListUri`,
+`Bot:Handle`, `Bot:Did`, and `Bot:Labeler`, then run:
+
+```powershell
+.\scripts\backfill-labels.ps1
+```
+
+The script opens a masked, paste-enabled Windows dialog and pipes the app
+password directly to the local process. The default is a dry run and prints
+eligible DIDs only. Add `-Apply` to issue the labels. Backfill reads the
+configured list, skips the bot and `NeverReplyToDids`, and does not open or
+modify the production bot database, checkpoint, or lease. It uses stable
+operation IDs and paced retries so rerunning after interruption is safe.
+
 For a standalone multi-action policy, see the
 [SDK example](https://github.com/blowdart/idunno.Bluesky/tree/version/v8.0.0/samples/Samples.BotSdk).
 
@@ -127,7 +179,7 @@ parent for a top-level post. The SDK already handles sending and recovery, so
 you don't need to write your own remote create call. Actions can finish at
 different times; if one is rejected, earlier successful actions stay completed.
 
-Add examples for your new matching/reply rules in
+Add examples for your new matching/reply/action rules in
 `tests\MaddyBot.Tests\PolicyTests.cs`. Queued exclusions are covered in
 `ReplyHandlerTests.cs`; sample service registration is covered in
 `BotRegistrationTests.cs` without opening a database. Provider and internal
@@ -152,8 +204,10 @@ dotnet test --solution MaddyBot.slnx --no-build
 ```
 
 You'll find package versions in `Directory.Packages.props` and feed settings
-in `nuget.config`. All packages, including the idunno.AtProto and
-idunno.Bluesky package families, come from nuget.org.
+in `nuget.config`. The idunno.AtProto and idunno.Bluesky package families
+(including the BotSdk packages) currently use `10.0.0` prereleases from the
+[blowdart MyGet feed](https://www.myget.org/gallery/blowdart); package source
+mapping restricts that feed to those families, and all other packages come from nuget.org.
 The application references the core BotSdk and PostgreSQL provider packages.
 There is no SQLite dependency or separate ASP.NET Core BotSdk package.
 This repository does not maintain per-project package lock files.
@@ -225,7 +279,7 @@ for per-clone verification setup.
 
 ## Local development
 
-This sample uses **PostgreSQL 16** for local development. The SDK also has a
+This sample uses **PostgreSQL 18** for local development. The SDK also has a
 **MySQL 8.4+** storage provider available.
 
 If you change the PostgreSQL version, update your deployment settings and
@@ -237,7 +291,7 @@ dotnet user-secrets set --project src\MaddyBot "ConnectionStrings:Bot" $connecti
 ```
 
 The script binds port **54329** to loopback only, waits for readiness, and uses the
-named volume `maddybot-postgres16`. It generates a cryptographically random
+named volume `maddybot-postgres18`. It generates a cryptographically random
 256-bit password and outputs the complete connection string, including the password.
 Treat that output as a secret; terminal transcripts may retain it.
 The script refuses existing containers or volumes, because a new generated
@@ -381,18 +435,18 @@ reply. These rules only affect matching, not the original post or reply text.
 Restart to pick up changed settings; the bot won't revisit posts it has already
 processed.
 
-The bot never enqueues replies to its own DID or an excluded DID. The sender
+The bot never enqueues actions for its own DID or an excluded DID. Each sender
 checks exclusions again before writing, including already queued work after a
 restart. DIDs are compared ordinally. Settings are read at startup; restart to
 apply changes. A newly excluded DID cannot undo a reply already sent or an
 in-flight request admitted before shutdown.
 
 The sample replaces the SDK's built-in reply handler with a wrapper around its
-public `ReplyActionHandler` to retain this queued exclusion check. Uncertain
-replies are reconciled before rejection so an already accepted remote reply
-is still recognized. In developer mode the package bypasses action handlers:
-previously queued excluded replies become `simulated` rather than `not-sent`,
-with no remote writes. New excluded events are always filtered by the policy.
+public `ReplyActionHandler` to retain this queued exclusion check. The label
+handler reconciles uncertain operations by querying the labeler's durable
+receipt before retrying or rejecting an excluded author. In developer mode the
+package bypasses action handlers and performs no remote writes. New excluded
+events are always filtered by the policy.
 
 ## Processing and recovery policies
 
@@ -525,7 +579,9 @@ Do not use this bot's accounting as a global limiter for unrelated applications.
 The sender reuses one agent. It refreshes credentials before use when needed,
 rather than letting background refresh race with sending.
 `CredentialsUpdatedAsync` saves refreshed credentials using AES-256-GCM,
-bound to the configured DID. Keep the 32-byte encryption key outside the database
+bound to the configured DID. On restart, the saved refresh credential must be
+reissued for `Bot:Did`; a refresh issued for any other account is rejected before
+the bot uses those credentials. Keep the 32-byte encryption key outside the database
 and source control, reuse it across deployments, and back it up. Changing it
 requires an intentional authentication migration or reset. Access tokens aren't
 saved.
@@ -698,6 +754,58 @@ Rerunning an old GitHub workflow run uses its original source commit; it will
 release must use a new run on a commit containing it, with successful CI for
 that exact commit. Offline tests do not guarantee a safe live deployment.
 
+### Labeler host release
+
+The labeler host is the upstream PostgreSQL labeler image with one addition:
+`src\MaddyBot.Labeler.Pages` replaces Xenon's generic `/Xenon/Terms` and
+`/Xenon/Privacy` pages with MaddyBot's operator notices. Those pages are compiled
+into the upstream UI library, so they can't be edited inside the image. Instead,
+the add-on compiles pages at the same paths. A .NET startup hook
+(`DOTNET_STARTUP_HOOKS`) lets the stock host load it without changing the host's
+dependency list, and an ASP.NET Core hosting startup
+(`ASPNETCORE_HOSTINGSTARTUPASSEMBLIES`) puts its pages ahead of the stock ones.
+The stock host, its configuration and every other page are unchanged. Edit the
+`.cshtml` files in `src\MaddyBot.Labeler.Pages\Areas\Xenon\Pages` to change the
+notices, and recheck both pages after each labeler upgrade.
+
+The separate **Release labeler** workflow (`.github/workflows/release-labeler.yml`)
+deploys it to its own App Platform app. It is manual and runs only from `main`:
+
+1. Verifies the GitHub attestation and keyless Cosign signature of
+   `ghcr.io/blowdart/idunno-bluesky-labeler-postgresql@<image_digest>`. The
+   signature must come from upstream `publish-labeler-images.yml` at `signer_ref`
+   (`refs/heads/version/vX.Y.Z` for prereleases, `refs/tags/vX.Y.Z` for releases).
+2. Builds `src\MaddyBot.Labeler.Pages\Dockerfile` on that verified digest.
+3. Starts the image against a throwaway PostgreSQL with a throwaway key, and fails
+   unless both operator pages are served and `/Xenon` still requires sign-in.
+4. Pushes it to `idunno-registry/maddybot-labeler` and records its digest.
+5. When `deploy` is selected, runs `scripts/deploy_labeler_digitalocean.py` to
+   select that digest in the labeler web service.
+
+To build the image locally, from the repository root:
+
+```powershell
+docker build --platform linux/amd64 --file src\MaddyBot.Labeler.Pages\Dockerfile --build-arg LABELER_IMAGE=ghcr.io/blowdart/idunno-bluesky-labeler-postgresql@sha256:<verified digest> --tag maddybot-labeler:dev .
+```
+
+`deploy` is off by default, so a run only builds and pushes the image; use that
+first run to create the labeler app from it. Then set `DIGITALOCEAN_LABELER_APP_ID` and
+`DIGITALOCEAN_LABELER_SERVICE_NAME` in the `release` environment. The labeler
+script has the same VPC, recheck, single-write and no-automatic-retry safeguards
+as the bot's, with its own offline tests. It requires the existing service to use
+the `maddybot-labeler` DOCR image, one instance without autoscaling, HTTP port
+8080, a `liveness_health_check` at `/health/labeler/live`, a readiness
+`health_check` at `/health/labeler/ready`, and automatic registry-push
+deployments disabled. It uses the same `release` environment token and scopes.
+
+The operator Privacy page says the service and its database are hosted in the
+United States. The script therefore refuses to deploy unless the labeler app runs
+in a US App Platform region (`atl`, `nyc` or `sfo`) and exactly one managed
+database cluster is attached to the app (as a production database) in a US
+datacenter. DigitalOcean doesn't publish where managed-database backups are
+stored, so the page doesn't claim a backup location. Update the page before moving
+the app or database to another country.
+
 Production configuration uses environment variables:
 `Bot__AppPassword`, `Bot__ArchiveApiKey`, `Bot__CredentialEncryptionKey`,
 `Bot__Did`, `Bot__Handle`, and `ConnectionStrings__Bot`.
@@ -746,7 +854,8 @@ passing tests.
 
 [Dependabot](.github/dependabot.yml) checks NuGet packages, SHA-pinned GitHub
 Actions, and Docker base images weekly and opens update pull requests. The
-NuGet configuration uses nuget.org and groups the
+NuGet configuration uses nuget.org, plus the blowdart MyGet feed for idunno SDK
+prereleases, and groups the
 related idunno SDK packages into one update. Version updates in all three ecosystems have a
 seven-day cooldown after publication, allowing time for newly published malicious
 releases to be detected. This reduces risk but does not guarantee package safety;

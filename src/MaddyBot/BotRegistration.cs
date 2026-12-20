@@ -36,5 +36,7 @@ internal static class BotRegistration
             descriptor.ImplementationType == typeof(ReplyActionHandler));
         services.Remove(replyHandler);
         bot.AddActionHandler<ExcludingReplyActionHandler>();
+        bot.AddActionHandler<IssueLabelActionHandler>();
+        services.AddSingleton<ILabelerClientFactory, LabelerClientFactory>();
     }
 }

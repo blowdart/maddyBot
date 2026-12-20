@@ -1,0 +1,235 @@
+"""Select a verified labeler image digest in the labeler app's full App Platform spec.
+
+The labeler runs as its own App Platform app. A spec PUT replaces that app's whole
+configuration, so this script changes only the labeler service's image selection,
+preserves everything else (including its VPC), writes once, and never prints the
+secret-bearing spec.
+"""
+
+import copy
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+REPOSITORY = "maddybot-labeler"
+# The operator Privacy page says the service and its database are hosted in the United
+# States, so deployment fails closed unless both actually are.
+US_APP_REGIONS = ("atl", "nyc", "sfo")
+US_DATABASE_REGION = re.compile(r"(?:atl|nyc|sfo)[0-9]+")
+HTTP_PORT = 8080
+LIVENESS_PATH = "/health/labeler/live"
+READINESS_PATH = "/health/labeler/ready"
+TERMINAL_PHASES = ("ACTIVE", "ERROR", "CANCELED", "SUPERSEDED")
+UNCERTAIN_WRITE = (
+    "Labeler update request failed; the provider may have accepted it. "
+    "Inspect App Platform before retrying; no automatic retry or rollback was submitted."
+)
+VERIFICATION_FAILED = (
+    "Labeler update accepted; verification failed. "
+    "Inspect App Platform; no automatic retry or rollback was submitted"
+)
+
+
+def api(token, path, body=None):
+    request = urllib.request.Request(
+        "https://api.digitalocean.com/v2" + path,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={
+            "Authorization": "Bearer " + token,
+            "Content-Type": "application/json",
+        },
+        method="PUT" if body is not None else "GET",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        # Response bodies can echo configuration; keep them out of Actions logs.
+        raise RuntimeError(f"DigitalOcean API returned HTTP {error.code}.") from None
+    except urllib.error.URLError:
+        raise RuntimeError("Could not reach the DigitalOcean API.") from None
+
+
+def require_vpc(spec, context, expected=None):
+    """Fail closed unless the spec carries a valid VPC, optionally identical to a fetched one."""
+    vpc = spec.get("vpc") if isinstance(spec, dict) else None
+    vpc_id = vpc.get("id") if isinstance(vpc, dict) else None
+    if (
+        not isinstance(vpc_id, str)
+        or not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", vpc_id)
+        or uuid.UUID(vpc_id).int == 0
+    ):
+        raise RuntimeError(
+            f"{context}: spec.vpc must contain a valid, nonzero UUID id. "
+            "Ensure the deployment token has vpc:read; no VPC will be inferred."
+        )
+    if expected is not None and json.dumps(vpc, sort_keys=True) != json.dumps(expected, sort_keys=True):
+        raise RuntimeError(f"{context}: VPC configuration changed.")
+    return vpc
+
+
+def require_check(service, field, path, description):
+    check = service.get(field) or {}
+    if check.get("http_path") != path or check.get("port", service.get("http_port", HTTP_PORT)) != HTTP_PORT:
+        raise ValueError(f"Configure labeler {description} checks at {path} on port {HTTP_PORT} before releasing.")
+
+
+def require_us_app(app):
+    """Fail closed unless the app's configured and actual regions are both a US App Platform region."""
+    region = app["spec"].get("region")
+    actual = (app.get("region") or {}).get("slug", region)
+    if region not in US_APP_REGIONS or actual != region:
+        raise ValueError(
+            "No update submitted: the labeler app must run in a US App Platform region "
+            f"({', '.join(US_APP_REGIONS)}) to match its Privacy notice."
+        )
+
+
+def database_cluster(spec):
+    """Return the one managed database cluster attached to the labeler app."""
+    clusters = [
+        d.get("cluster_name") for d in spec.get("databases", [])
+        if d.get("production") and d.get("cluster_name")
+    ]
+    if len(clusters) != 1 or not isinstance(clusters[0], str):
+        raise ValueError(
+            "No update submitted: attach exactly one managed database cluster to the labeler app "
+            "so its region can be verified."
+        )
+    return clusters[0]
+
+
+def require_us_database(token, cluster_name):
+    """Fail closed unless the attached managed database cluster is in a US datacenter."""
+    matches = [
+        d for d in api(token, "/databases").get("databases", [])
+        if isinstance(d, dict) and d.get("name") == cluster_name
+    ]
+    if len(matches) != 1 or not US_DATABASE_REGION.fullmatch(str(matches[0].get("region", ""))):
+        raise ValueError(
+            "No update submitted: the labeler's managed database cluster must be uniquely visible "
+            "and in a US datacenter to match its Privacy notice. Ensure the token has database:read."
+        )
+
+
+def updated_spec(app, service_name, registry, digest):
+    """Return a copy of the app spec with only the labeler service's image selection changed."""
+    require_vpc(app.get("spec"), "No update submitted")
+    require_us_app(app)
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise ValueError("A verified SHA-256 image digest is required.")
+    for field in ("pending_deployment", "in_progress_deployment"):
+        deployment = app.get(field)
+        if deployment and deployment.get("phase") not in TERMINAL_PHASES:
+            raise RuntimeError("Another DigitalOcean deployment is already in progress.")
+    spec = copy.deepcopy(app["spec"])
+    services = [s for s in spec.get("services", []) if s.get("name") == service_name]
+    if len(services) != 1:
+        raise ValueError("The configured labeler service must match exactly one existing web service.")
+    service = services[0]
+    image = service.get("image", {})
+    if (
+        image.get("registry_type") != "DOCR"
+        or image.get("repository") != REPOSITORY
+        or image.get("registry") not in (None, "", registry)
+    ):
+        raise ValueError(f"The labeler service must already use the {REPOSITORY} image in DOCR.")
+    # The labeler's key rotation and draining protocol assumes one known signing host.
+    if service.get("instance_count") != 1 or service.get("autoscaling"):
+        raise ValueError("The labeler must use one service instance without autoscaling.")
+    if image.get("deploy_on_push", {}).get("enabled"):
+        raise ValueError("Disable automatic registry push deployments first.")
+    if service.get("http_port", HTTP_PORT) != HTTP_PORT:
+        raise ValueError(f"Configure the labeler service HTTP port as {HTTP_PORT} before releasing.")
+    require_check(service, "liveness_health_check", LIVENESS_PATH, "liveness")
+    require_check(service, "health_check", READINESS_PATH, "readiness")
+    image.pop("tag", None)
+    image["digest"] = digest
+    # Explicitly select the known registry, including accounts with multiple registries.
+    image["registry"] = registry
+    return spec
+
+
+def write_summary(text):
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as output:
+            output.write(text)
+
+
+def deploy(token, app_id, service_name, registry, digest):
+    path = "/apps/" + app_id
+    app = api(token, path)["app"]
+    spec = updated_spec(app, service_name, registry, digest)
+    require_us_database(token, database_cluster(app["spec"]))
+    fetched_vpc = copy.deepcopy(app["spec"]["vpc"])
+    old_image = next(s["image"] for s in app["spec"]["services"] if s["name"] == service_name)
+    previous = json.dumps({
+        k: old_image[k] for k in ("registry", "repository", "tag", "digest") if k in old_image
+    })
+    print("Previous labeler image: " + previous)
+    write_summary(f"\nPrevious labeler image: `{previous}`\n")
+
+    # This narrows the race window; DigitalOcean has no atomic conditional spec update.
+    latest = api(token, path)["app"]
+    updated_spec(latest, service_name, registry, digest)
+    require_vpc(latest["spec"], "No update submitted", fetched_vpc)
+    if json.dumps(latest["spec"], sort_keys=True) != json.dumps(app["spec"], sort_keys=True):
+        raise RuntimeError("No update submitted: app configuration changed while preparing the update.")
+    body = {"spec": spec, "update_all_source_versions": False}
+    require_vpc(body["spec"], "No update submitted: prepared request", fetched_vpc)
+
+    # Write once. A lost response can still have created a deployment.
+    try:
+        response = api(token, path, body)
+        result = response["app"]
+    except Exception:
+        # Exceptions can contain response data; report uncertainty without chaining them.
+        raise RuntimeError(UNCERTAIN_WRITE) from None
+    require_vpc(result.get("spec"), VERIFICATION_FAILED, fetched_vpc)
+    deployment_id = (result.get("pending_deployment") or {}).get("id")
+    if not deployment_id:
+        raise RuntimeError(f"{VERIFICATION_FAILED}: update returned no deployment ID.")
+    print("Deployment ID: " + deployment_id, flush=True)
+
+    deadline = time.monotonic() + 1200
+    while time.monotonic() < deadline:
+        deployment = api(token, path + "/deployments/" + deployment_id)["deployment"]
+        require_vpc(deployment.get("spec"), VERIFICATION_FAILED, fetched_vpc)
+        phase = deployment["phase"]
+        print("Deployment phase: " + phase, flush=True)
+        if phase == "ACTIVE":
+            current = api(token, path)["app"]
+            require_vpc(current.get("spec"), VERIFICATION_FAILED, fetched_vpc)
+            active = current.get("active_deployment") or {}
+            require_vpc(active.get("spec"), VERIFICATION_FAILED, fetched_vpc)
+            if active.get("id") != deployment_id:
+                raise RuntimeError(f"{VERIFICATION_FAILED}: deployment was superseded.")
+            deployed = next(
+                (s for s in active["spec"].get("services", []) if s.get("name") == service_name),
+                None,
+            )
+            if deployed is None or deployed.get("image", {}).get("digest") != digest:
+                raise RuntimeError(f"{VERIFICATION_FAILED}: active deployment does not use the requested image digest.")
+            write_summary(f"\nLabeler deployment `{deployment_id}` is ACTIVE.\n")
+            return
+        if phase in ("ERROR", "CANCELED", "SUPERSEDED"):
+            raise RuntimeError(f"Labeler deployment {deployment_id} ended in {phase}. Inspect App Platform logs.")
+        time.sleep(15)
+    raise TimeoutError(
+        "Labeler deployment did not become ACTIVE within 20 minutes. Inspect App Platform; it may still be running."
+    )
+
+
+if __name__ == "__main__":
+    deploy(
+        os.environ["DIGITALOCEAN_ACCESS_TOKEN"],
+        os.environ["APP_ID"],
+        os.environ["SERVICE_NAME"],
+        os.environ["REGISTRY"],
+        os.environ["IMAGE_DIGEST"],
+    )

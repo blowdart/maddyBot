@@ -98,6 +98,22 @@ as `maddybot` for this deployment). Preserve the workflow's `APP_ID` and
 The entry point is `scripts/deploy_digitalocean.py`, with offline coverage in
 `scripts/test_deploy_digitalocean.py`.
 
+The separately deployed labeler host has its own App Platform app, updated by
+`.github/workflows/release-labeler.yml` through
+`scripts/deploy_labeler_digitalocean.py` (offline coverage in
+`scripts/test_deploy_labeler_digitalocean.py`). Keep it separate from the bot's
+script. It uses the same `release` environment token, the `idunno-registry`
+`maddybot-labeler` repository, and the environment variables
+`DIGITALOCEAN_LABELER_APP_ID` and `DIGITALOCEAN_LABELER_SERVICE_NAME`. Verify
+the upstream attestation and Cosign signature before building on the upstream
+digest; the image adds only `src\MaddyBot.Labeler.Pages` (operator Terms and
+Privacy pages) and must pass its page smoke test before it is pushed. The same
+VPC and uncertain-write rules apply. Deployment is opt-in (`deploy` defaults to
+false) and fails closed unless the labeler app's region and its single attached
+production managed database cluster are in the United States, because the
+operator Privacy page says so. Do not weaken that check or claim a backup
+location the provider does not document.
+
 A read/recheck narrows the race window but is not an atomic lock. Do not claim
 conditional-update protection unless the provider supports it. Operators must
 avoid simultaneous control-panel edits.

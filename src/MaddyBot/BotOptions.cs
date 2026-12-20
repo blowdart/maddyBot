@@ -14,12 +14,15 @@ internal sealed class BotOptions : idunno.Bluesky.BotSdk.BotOptions
     /// <summary>Gets or sets the reply choices from which one complete durable reply is selected.</summary>
     public string[] Replies { get; set; } = ["It's just \"Aspire\" \U0001f92c"];
     /// <summary>Gets or sets the AT URI of an existing bot-owned curation list for matching authors.</summary>
-    /// <value>The list's record URI, or <see langword="null"/> to queue replies only.</value>
+    /// <value>The list's record URI, or <see langword="null"/> to omit list additions.</value>
     public string? NaughtyStepListUri { get; set; }
     /// <summary>Gets or sets author DIDs that this sample must not reply to.</summary>
     public string[] NeverReplyToDids { get; set; } = [];
     /// <summary>Gets or sets the trusted PostgreSQL root CA certificate in PEM format.</summary>
     public string? DatabaseCaCertificate { get; set; }
+    /// <summary>Gets or sets the optional remote labeler settings.</summary>
+    /// <value>The labeler settings, or <see langword="null"/> to keep label issuance disabled.</value>
+    public BotLabelerOptions? Labeler { get; set; }
 
     /// <inheritdoc/>
     public override void Validate()
@@ -57,11 +60,68 @@ internal sealed class BotOptions : idunno.Bluesky.BotSdk.BotOptions
             ArgumentException.ThrowIfNullOrWhiteSpace(reply, nameof(Replies));
             _ = new Post(reply);
         }
+
+        Labeler?.Validate();
     }
 
     /// <summary>Determines whether an author is the bot itself or an explicitly excluded author.</summary>
     /// <param name="did">The author DID to check.</param>
-    /// <returns>Whether the author must be excluded from replies.</returns>
+    /// <returns>Whether the author must be excluded from replies and labels.</returns>
     public bool Excludes(string did) =>
         string.Equals(did, Did, StringComparison.Ordinal) || NeverReplyToDids.Contains(did, StringComparer.Ordinal);
+}
+
+/// <summary>Configures optional labels issued for matching posts and their authors.</summary>
+internal sealed class BotLabelerOptions
+{
+    /// <summary>Gets or sets the root HTTPS origin of the labeler service.</summary>
+    public string Service { get; set; } = "";
+
+    /// <summary>Gets or sets the declared label value to issue.</summary>
+    public string LabelValue { get; set; } = "not-dotnet-aspire";
+
+    /// <summary>Gets or sets a value indicating whether to label matching post authors.</summary>
+    public bool LabelAuthors { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether to label matching post records.</summary>
+    public bool LabelPosts { get; set; } = true;
+
+    /// <summary>Validates the HTTPS origin and label value before workers start.</summary>
+    /// <exception cref="InvalidOperationException">The service origin, label value, or enabled targets are invalid.</exception>
+    public void Validate()
+    {
+        if (string.IsNullOrWhiteSpace(Service) ||
+            !Uri.TryCreate(Service, UriKind.Absolute, out Uri? service) ||
+            service.Scheme != Uri.UriSchemeHttps ||
+            service.UserInfo.Length != 0 ||
+            service.AbsolutePath != "/" ||
+            service.Query.Length != 0 ||
+            service.Fragment.Length != 0)
+        {
+            throw new InvalidOperationException("Bot:Labeler:Service must be a root HTTPS origin without credentials, query, or fragment.");
+        }
+
+        if (!IsValidLabelValue(LabelValue))
+        {
+            throw new InvalidOperationException("Bot:Labeler:LabelValue must contain lowercase ASCII letters and internal hyphens only, up to 128 characters.");
+        }
+
+        if (!LabelAuthors && !LabelPosts)
+        {
+            throw new InvalidOperationException("Bot:Labeler must enable author labels, post labels, or both.");
+        }
+    }
+
+    /// <summary>Gets the validated root HTTPS origin used by action payloads.</summary>
+    /// <returns>The absolute service URI.</returns>
+    public Uri ServiceUri => new(Service, UriKind.Absolute);
+
+    /// <summary>Determines whether a label value uses the protocol's lowercase ASCII and hyphen syntax.</summary>
+    /// <param name="value">The value to validate.</param>
+    /// <returns><see langword="true"/> when the value is valid; otherwise, <see langword="false"/>.</returns>
+    internal static bool IsValidLabelValue(string? value) =>
+        value is { Length: > 0 and <= 128 } &&
+        value[0] != '-' &&
+        value[^1] != '-' &&
+        value.All(character => character is >= 'a' and <= 'z' || character == '-');
 }
