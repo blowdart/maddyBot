@@ -12,6 +12,7 @@ import deploy_labeler_digitalocean as release
 DIGEST = "sha256:" + "b" * 64
 VPC_ID = "1a4bd827-491b-4c42-b5a9-6d45c91ffb13"
 OTHER_VPC_ID = "6ec5ca5d-ac87-48b4-9ae6-4775c0eb7993"
+DEPLOYMENT_ID = "3aa4d20e-5527-4c00-b496-601fbd22520a"
 REGISTRY = "idunno-registry"
 DATABASES = {"databases": [{"name": "maddybot-db", "region": "nyc3"}]}
 
@@ -36,12 +37,13 @@ def app():
                 "liveness_health_check": {"http_path": "/health/labeler/live", "port": 8080},
                 "termination": {"drain_seconds": 60, "grace_period_seconds": 90},
             }],
-        }
+        },
+        "active_deployment": {"spec": {"vpc": {"id": VPC_ID}}},
     }
 
 
 def accepted(spec):
-    return {"app": {"spec": copy.deepcopy(spec), "pending_deployment": {"id": "new"}}}
+    return {"app": {"spec": copy.deepcopy(spec), "pending_deployment": {"id": DEPLOYMENT_ID}}}
 
 
 def active_responses(spec):
@@ -51,7 +53,7 @@ def active_responses(spec):
         {"app": app()},
         accepted(spec),
         {"deployment": {"phase": "ACTIVE", "spec": copy.deepcopy(spec)}},
-        {"app": {"spec": copy.deepcopy(spec), "active_deployment": {"id": "new", "spec": copy.deepcopy(spec)}}},
+        {"app": {"spec": copy.deepcopy(spec), "active_deployment": {"id": DEPLOYMENT_ID, "spec": copy.deepcopy(spec)}}},
     ]
 
 
@@ -102,6 +104,22 @@ class LabelerReleaseTests(unittest.TestCase):
                     self.assert_update_count(api, 0)
 
     @patch.object(release, "api")
+    def test_active_deployment_vpc_must_match_on_both_fetches(self, api):
+        for fetch in (0, 1):
+            for active in (None, {}, "malformed", {"spec": {"vpc": {"id": OTHER_VPC_ID}}}):
+                with self.subTest(fetch=fetch, active=active):
+                    target = app()
+                    if active is None:
+                        target.pop("active_deployment")
+                    else:
+                        target["active_deployment"] = active
+                    api.reset_mock()
+                    api.side_effect = ([{"app": app()}, DATABASES] if fetch else []) + [{"app": target}]
+                    with self.assertRaisesRegex(RuntimeError, r"No update submitted:.*active deployment"):
+                        deploy()
+                    self.assert_update_count(api, 0)
+
+    @patch.object(release, "api")
     def test_configuration_change_during_recheck_never_sends_update(self, api):
         for change in (
             lambda a: a["spec"]["vpc"].update(id=OTHER_VPC_ID),
@@ -125,6 +143,7 @@ class LabelerReleaseTests(unittest.TestCase):
             with self.subTest(vpc_id=vpc_id):
                 target = app()
                 target["spec"]["vpc"] = {"id": vpc_id, "extra": {"items": [1, "keep"], "enabled": True}}
+                target["active_deployment"]["spec"]["vpc"]["id"] = vpc_id.lower()
                 saved = copy.deepcopy(target)
                 spec = release.updated_spec(target, "labeler", REGISTRY, DIGEST)
                 responses = active_responses(spec)
@@ -222,14 +241,28 @@ class LabelerReleaseTests(unittest.TestCase):
 
     @patch.object(release, "api")
     def test_lost_or_malformed_update_response_is_not_retried(self, api):
-        for outcome in (RuntimeError("Lost response"), {"unexpected": True}):
+        for outcome in (
+            RuntimeError("Lost response"),
+            {"unexpected": True},
+            {"app": None},
+            {"app": []},
+            {"app": {}},
+            {"app": {"pending_deployment": None}},
+            {"app": {"pending_deployment": "malformed"}},
+            {"app": {"pending_deployment": {"id": 123}}},
+            {"app": {"pending_deployment": {"id": "secret-response-fragment"}}},
+        ):
             with self.subTest(outcome=outcome):
                 api.reset_mock()
                 api.side_effect = [{"app": app()}, DATABASES, {"app": app()}, outcome]
-                with self.assertRaisesRegex(RuntimeError, "provider may have accepted it"):
+                with self.assertRaisesRegex(RuntimeError, "provider may have accepted it") as caught:
                     deploy()
                 self.assertEqual(4, api.call_count)
                 self.assert_update_count(api, 1)
+                self.assertNotIn(
+                    "secret-response-fragment",
+                    "".join(traceback.format_exception(caught.exception)),
+                )
 
     @patch.object(release.urllib.request, "urlopen")
     def test_response_read_failures_hide_response_content(self, urlopen):
@@ -266,7 +299,7 @@ class LabelerReleaseTests(unittest.TestCase):
             [accepted(stale), {"deployment": {"phase": "ACTIVE", "spec": stale}},
              {"app": {"spec": stale, "active_deployment": {"id": "different", "spec": stale}}}],
             [accepted(stale), {"deployment": {"phase": "ACTIVE", "spec": stale}},
-             {"app": {"spec": stale, "active_deployment": {"id": "new", "spec": stale}}}],
+             {"app": {"spec": stale, "active_deployment": {"id": DEPLOYMENT_ID, "spec": stale}}}],
         ):
             with self.subTest(responses=len(responses)):
                 api.reset_mock()

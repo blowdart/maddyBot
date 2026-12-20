@@ -78,7 +78,7 @@ try {
         '--publish', "127.0.0.1:${Port}:5432",
         '--env', 'POSTGRES_DB=maddybot', '--env', 'POSTGRES_USER=maddybot',
         '--env', "POSTGRES_PASSWORD=$password",
-        '--mount', "type=volume,source=$VolumeName,target=/var/lib/postgresql/data",
+        '--mount', "type=volume,source=$VolumeName,target=/var/lib/postgresql",
         '--health-cmd', 'pg_isready -h 127.0.0.1 -U maddybot -d maddybot',
         '--health-interval', '5s', '--health-timeout', '3s', '--health-retries', '12'
     )

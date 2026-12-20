@@ -84,9 +84,6 @@ WebApplicationBuilder builder = WebApplication.CreateBuilder([.. parsed.Unmatche
 BotOptions options = builder.Configuration.GetRequiredSection("Bot").Get<BotOptions>()
     ?? throw new InvalidOperationException("The Bot configuration section is required.");
 
-// Reject unsafe configuration at startup, rather than halfway through consuming durable work.
-options.Validate();
-
 if (parsed.GetValue(applyLabelBackfillOption) && !parsed.GetValue(backfillLabelsOption))
 {
     Console.Error.WriteLine("--apply-label-backfill requires --backfill-labels.");
@@ -136,6 +133,9 @@ if (parsed.GetValue(backfillLabelsOption))
 
     return;
 }
+
+// Backfill uses its own settings and never starts the durable runtime or opens its database.
+options.Validate();
 
 string connectionString = PostgreSqlBotStorageExtensions.CreateConnectionString(
     builder.Configuration,

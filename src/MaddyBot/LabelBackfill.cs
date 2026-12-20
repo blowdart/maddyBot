@@ -2,6 +2,8 @@
 // Licensed under the MIT License.
 
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 
 using idunno.AtProto;
 using idunno.AtProto.Jetstream;
@@ -24,7 +26,7 @@ internal static class LabelBackfill
     private const string AuditReason = "MaddyBot local account-label backfill from the configured curation list.";
 
     /// <summary>Reads list members, then optionally issues retry-safe account labels using a local session.</summary>
-    /// <param name="options">The validated bot, list, and labeler settings.</param>
+    /// <param name="options">The configured bot, list, and labeler settings.</param>
     /// <param name="password">The one-time app password supplied through the GUI-to-process input pipe.</param>
     /// <param name="apply">A value that indicates whether to issue labels instead of previewing them.</param>
     /// <param name="logger">The logger for host refusals and remote exceptions.</param>
@@ -40,22 +42,7 @@ internal static class LabelBackfill
         ArgumentException.ThrowIfNullOrWhiteSpace(password);
         ArgumentNullException.ThrowIfNull(logger);
 
-        BotLabelerOptions labelerOptions = options.Labeler
-            ?? throw new InvalidOperationException("Bot:Labeler must be configured for label backfill.");
-        labelerOptions.Validate();
-        if (options.NaughtyStepListUri is not { } configuredListUri)
-        {
-            throw new InvalidOperationException("Bot:NaughtyStepListUri must identify the account source list for label backfill.");
-        }
-
-        if (!labelerOptions.LabelAuthors)
-        {
-            throw new InvalidOperationException("Bot:Labeler:LabelAuthors must be enabled for account label backfill.");
-        }
-
-        ArgumentException.ThrowIfNullOrWhiteSpace(options.Handle);
-
-        AtUri listUri = new(configuredListUri);
+        (AtUri listUri, BotLabelerOptions labelerOptions) = options.ValidateBackfill();
         ServiceCollection services = new();
         services.AddAtProtoHttpClient();
         using ServiceProvider provider = services.BuildServiceProvider();
@@ -101,7 +88,8 @@ internal static class LabelBackfill
             foreach (ListItemView member in page)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                string did = member.Subject.Did.ToString();
+                Did subject = member.Subject.Did;
+                string did = subject.ToString();
 
                 if (!seen.Add(did) || options.Excludes(did))
                 {
@@ -116,11 +104,11 @@ internal static class LabelBackfill
                     continue;
                 }
 
-                string operationId = CreateOperationId(new Did(did));
+                string operationId = CreateOperationId(subject, labelerOptions.LabelValue);
                 await IssueWithRetryAsync(
                     labeler,
                     operationId,
-                    new Did(did),
+                    subject,
                     labelerOptions.LabelValue,
                     logger,
                     cancellationToken);
@@ -224,9 +212,14 @@ internal static class LabelBackfill
 
     /// <summary>Creates a stable identifier so an interrupted local backfill can safely be run again.</summary>
     /// <param name="subject">The account DID being labeled.</param>
-    /// <returns>A bounded operation identifier unique to the subject.</returns>
-    internal static string CreateOperationId(Did subject) =>
-        $"maddybot:backfill:account:{subject}";
+    /// <param name="labelValue">The declared label value.</param>
+    /// <returns>A bounded operation identifier for the account and label value together.</returns>
+    internal static string CreateOperationId(Did subject, string labelValue)
+    {
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{subject}\n{labelValue}"));
+
+        return $"maddybot:backfill:account:{Convert.ToHexStringLower(hash)}";
+    }
 
     /// <summary>Uses the server's explicit retry interval when it exceeds the local backoff.</summary>
     /// <param name="result">The failed labeler response.</param>

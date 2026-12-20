@@ -26,7 +26,8 @@ READINESS_PATH = "/health/labeler/ready"
 TERMINAL_PHASES = ("ACTIVE", "ERROR", "CANCELED", "SUPERSEDED")
 UNCERTAIN_WRITE = (
     "Labeler update request failed; the provider may have accepted it. "
-    "Inspect App Platform before retrying; no automatic retry or rollback was submitted."
+    "Inspect App Platform Networking and Activity before retrying; "
+    "no automatic retry or rollback was submitted."
 )
 VERIFICATION_FAILED = (
     "Labeler update accepted; verification failed. "
@@ -54,15 +55,19 @@ def api(token, path, body=None):
         raise RuntimeError("Could not reach the DigitalOcean API.") from None
 
 
+def is_nonzero_uuid(value):
+    return (
+        isinstance(value, str)
+        and re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value) is not None
+        and uuid.UUID(value).int != 0
+    )
+
+
 def require_vpc(spec, context, expected=None):
     """Fail closed unless the spec carries a valid VPC, optionally identical to a fetched one."""
     vpc = spec.get("vpc") if isinstance(spec, dict) else None
     vpc_id = vpc.get("id") if isinstance(vpc, dict) else None
-    if (
-        not isinstance(vpc_id, str)
-        or not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", vpc_id)
-        or uuid.UUID(vpc_id).int == 0
-    ):
+    if not is_nonzero_uuid(vpc_id):
         raise RuntimeError(
             f"{context}: spec.vpc must contain a valid, nonzero UUID id. "
             "Ensure the deployment token has vpc:read; no VPC will be inferred."
@@ -118,7 +123,12 @@ def require_us_database(token, cluster_name):
 
 def updated_spec(app, service_name, registry, digest):
     """Return a copy of the app spec with only the labeler service's image selection changed."""
-    require_vpc(app.get("spec"), "No update submitted")
+    vpc = require_vpc(app.get("spec"), "No update submitted")
+    active = app.get("active_deployment")
+    active_spec = active.get("spec") if isinstance(active, dict) else None
+    active_vpc = require_vpc(active_spec, "No update submitted: active deployment")
+    if uuid.UUID(vpc["id"]) != uuid.UUID(active_vpc["id"]):
+        raise RuntimeError("No update submitted: the app and active deployment have different VPC IDs.")
     require_us_app(app)
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise ValueError("A verified SHA-256 image digest is required.")
@@ -185,15 +195,14 @@ def deploy(token, app_id, service_name, registry, digest):
 
     # Write once. A lost response can still have created a deployment.
     try:
-        response = api(token, path, body)
-        result = response["app"]
+        result = api(token, path, body)["app"]
+        deployment_id = result["pending_deployment"]["id"]
+        if not is_nonzero_uuid(deployment_id):
+            raise ValueError("The update response did not contain a valid pending deployment ID.")
     except Exception:
         # Exceptions can contain response data; report uncertainty without chaining them.
         raise RuntimeError(UNCERTAIN_WRITE) from None
     require_vpc(result.get("spec"), VERIFICATION_FAILED, fetched_vpc)
-    deployment_id = (result.get("pending_deployment") or {}).get("id")
-    if not deployment_id:
-        raise RuntimeError(f"{VERIFICATION_FAILED}: update returned no deployment ID.")
     print("Deployment ID: " + deployment_id, flush=True)
 
     deadline = time.monotonic() + 1200

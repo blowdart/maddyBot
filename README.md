@@ -163,11 +163,13 @@ To preview account backfill candidates, configure `Bot:NaughtyStepListUri`,
 ```
 
 The script opens a masked, paste-enabled Windows dialog and pipes the app
-password directly to the local process. The default is a dry run and prints
+password directly to the local process. No archive key, stored app password,
+or credential-encryption key is required. The default is a dry run and prints
 eligible DIDs only. Add `-Apply` to issue the labels. Backfill reads the
 configured list, skips the bot and `NeverReplyToDids`, and does not open or
 modify the production bot database, checkpoint, or lease. It uses stable
-operation IDs and paced retries so rerunning after interruption is safe.
+operation IDs per account and label value, and paced retries, so rerunning
+after interruption is safe.
 
 For a standalone multi-action policy, see the
 [SDK example](https://github.com/blowdart/idunno.Bluesky/tree/version/v8.0.0/samples/Samples.BotSdk).
