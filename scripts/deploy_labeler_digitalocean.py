@@ -185,6 +185,38 @@ def verification_read(token, path, key, description):
         raise RuntimeError(f"{VERIFICATION_FAILED} Could not read {description}.") from None
 
 
+def normalized_spec(spec, service_name):
+    """Normalize the provider's optional image tag beside a digest-pinned image."""
+    if not isinstance(spec, dict):
+        return None
+    normalized = copy.deepcopy(spec)
+    services = normalized.get("services")
+    if not isinstance(services, list):
+        return None
+    matches = [
+        service for service in services
+        if isinstance(service, dict) and service.get("name") == service_name
+    ]
+    if len(matches) != 1 or not isinstance(matches[0].get("image"), dict):
+        return None
+    matches[0]["image"].pop("tag", None)
+    return normalized
+
+
+def require_expected_spec(actual, expected, service_name, description):
+    """Reject accepted deployments whose returned configuration differs from the prepared spec."""
+    actual_normalized = normalized_spec(actual, service_name)
+    expected_normalized = normalized_spec(expected, service_name)
+    if (
+        actual_normalized is None
+        or expected_normalized is None
+        or actual_normalized != expected_normalized
+    ):
+        raise RuntimeError(
+            f"{VERIFICATION_FAILED} The {description} does not match the prepared configuration."
+        )
+
+
 def updated_spec(app, service_name, registry, digest):
     """Return a copy of the app spec with only the labeler service's image selection changed."""
     vpc = require_vpc(app.get("spec"), "No update submitted")
@@ -267,6 +299,7 @@ def deploy(token, app_id, service_name, registry, digest):
         # Exceptions can contain response data; report uncertainty without chaining them.
         raise RuntimeError(UNCERTAIN_WRITE) from None
     require_vpc(result.get("spec"), VERIFICATION_FAILED, fetched_vpc)
+    require_expected_spec(result.get("spec"), spec, service_name, "update response")
     print("Deployment ID: " + deployment_id, flush=True)
 
     deadline = time.monotonic() + 1200
@@ -278,6 +311,7 @@ def deploy(token, app_id, service_name, registry, digest):
             "the deployment status.",
         )
         require_vpc(deployment.get("spec"), VERIFICATION_FAILED, fetched_vpc)
+        require_expected_spec(deployment.get("spec"), spec, service_name, "deployment")
         phase = deployment.get("phase")
         if not isinstance(phase, str):
             raise RuntimeError(f"{VERIFICATION_FAILED} The deployment phase was malformed.")
@@ -285,18 +319,14 @@ def deploy(token, app_id, service_name, registry, digest):
         if phase == "ACTIVE":
             current = verification_read(token, path, "app", "the current app configuration.")
             require_vpc(current.get("spec"), VERIFICATION_FAILED, fetched_vpc)
+            require_expected_spec(current.get("spec"), spec, service_name, "current app configuration")
             active = current.get("active_deployment")
             if not isinstance(active, dict):
                 raise RuntimeError(f"{VERIFICATION_FAILED} The active deployment was unavailable.")
             require_vpc(active.get("spec"), VERIFICATION_FAILED, fetched_vpc)
+            require_expected_spec(active.get("spec"), spec, service_name, "active deployment")
             if active.get("id") != deployment_id:
                 raise RuntimeError(f"{VERIFICATION_FAILED}: deployment was superseded.")
-            deployed = next(
-                (s for s in active["spec"].get("services", []) if s.get("name") == service_name),
-                None,
-            )
-            if deployed is None or deployed.get("image", {}).get("digest") != digest:
-                raise RuntimeError(f"{VERIFICATION_FAILED}: active deployment does not use the requested image digest.")
             write_summary(f"\nLabeler deployment `{deployment_id}` is ACTIVE.\n")
             return
         if phase in ("ERROR", "CANCELED", "SUPERSEDED"):

@@ -177,6 +177,48 @@ class LabelerReleaseTests(unittest.TestCase):
                         deploy()
                     self.assert_update_count(api, 1)
 
+    @patch.object(release, "api")
+    def test_post_write_configuration_mismatch_is_not_success(self, api):
+        changes = (
+            lambda spec: spec["databases"][0].update(cluster_name="different-database"),
+            lambda spec: spec["envs"][0].update(value="changed"),
+            lambda spec: spec["ingress"]["rules"][0]["match"]["path"].update(prefix="/changed"),
+        )
+        locations = {
+            "response": lambda responses: responses[3]["app"]["spec"],
+            "deployment": lambda responses: responses[4]["deployment"]["spec"],
+            "current": lambda responses: responses[5]["app"]["spec"],
+            "active": lambda responses: responses[5]["app"]["active_deployment"]["spec"],
+        }
+        spec = release.updated_spec(app(), "labeler", REGISTRY, DIGEST)
+        for location, get_spec in locations.items():
+            for change in changes:
+                with self.subTest(location=location, change=change):
+                    responses = active_responses(spec)
+                    change(get_spec(responses))
+                    api.reset_mock()
+                    api.side_effect = responses
+                    with self.assertRaisesRegex(RuntimeError, "accepted; verification failed"):
+                        deploy()
+                    self.assert_update_count(api, 1)
+
+    @patch.object(release, "api")
+    def test_provider_returned_image_tag_does_not_change_digest_verification(self, api):
+        spec = release.updated_spec(app(), "labeler", REGISTRY, DIGEST)
+        responses = active_responses(spec)
+        returned_specs = (
+            responses[3]["app"]["spec"],
+            responses[4]["deployment"]["spec"],
+            responses[5]["app"]["spec"],
+            responses[5]["app"]["active_deployment"]["spec"],
+        )
+        for returned_spec in returned_specs:
+            returned_spec["services"][0]["image"]["tag"] = "provider-normalized-tag"
+
+        api.side_effect = responses
+        deploy()
+        self.assert_update_count(api, 1)
+
     def test_rejects_unsafe_targets(self):
         for change in (
             lambda a: a["spec"]["services"][0].update(instance_count=2),
@@ -385,12 +427,13 @@ class LabelerReleaseTests(unittest.TestCase):
     @patch.object(release.time, "monotonic", side_effect=[0, 0, 1201])
     @patch.object(release, "api")
     def test_timeout_is_failure_without_second_update(self, api, monotonic, sleep):
+        spec = release.updated_spec(app(), "labeler", REGISTRY, DIGEST)
         api.side_effect = [
             {"app": app()},
             DATABASES,
             {"app": app()},
-            accepted(app()["spec"]),
-            {"deployment": {"phase": "DEPLOYING", "spec": app()["spec"]}},
+            accepted(spec),
+            {"deployment": {"phase": "DEPLOYING", "spec": spec}},
         ]
         with self.assertRaises(TimeoutError):
             deploy()
