@@ -185,6 +185,43 @@ public sealed class PolicyTests
         Assert.Null(record.AccountDid);
     }
 
+    /// <summary>Records the configured phrase that matched, not a fixed phrase, in label audit reasons.</summary>
+    [Fact]
+    public void LabelReasonsRecordTheMatchedConfiguredPhrase()
+    {
+        BotOptions options = TestRecords.Options();
+        options.WatchPhrases = ["unrelated phrase", "dotnet aspire"];
+        options.Labeler = new BotLabelerOptions
+        {
+            Service = "https://labels.example.test"
+        };
+        MaddyReplyPolicy policy = new(options, NullLogger<MaddyReplyPolicy>.Instance);
+
+        IReadOnlyList<BotAction> batch = policy.Evaluate(TestRecords.Event("I love .NET Aspire"), TestRecords.Start);
+
+        Assert.All(
+            batch.Where(action => action.ActionKind == "issue-label"),
+            action => Assert.Equal(
+                "Matched the configured watch phrase \"dotnet aspire\".",
+                JsonSerializer.Deserialize(action.RecordJson, MaddyBotJsonContext.Default.LabelActionPayload)!.Reason));
+    }
+
+    /// <summary>Rejects watch phrases whose label audit reason the labeler SDK would refuse.</summary>
+    [Fact]
+    public void RejectsWatchPhrasesTooLongForLabelReasons()
+    {
+        BotOptions options = TestRecords.Options();
+        options.WatchPhrases = [new string('a', LabelActions.MaxReasonBytes)];
+        options.Validate();
+
+        options.Labeler = new BotLabelerOptions
+        {
+            Service = "https://labels.example.test"
+        };
+
+        Assert.Contains("Bot:WatchPhrases", Assert.Throws<InvalidOperationException>(options.Validate).Message);
+    }
+
     /// <summary>Requires a valid root HTTPS labeler origin and protocol-safe label value.</summary>
     /// <param name="service">The configured labeler service origin.</param>
     /// <param name="value">The configured label value.</param>

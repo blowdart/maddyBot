@@ -48,13 +48,22 @@ internal static class LabelActions
 {
     private const string Kind = "issue-label";
     private const int PayloadVersion = 1;
-    private const string Reason = "Matched the configured .NET Aspire watch phrase.";
+
+    /// <summary>The largest audit reason, in UTF-8 bytes, that the labeler SDK accepts.</summary>
+    internal const int MaxReasonBytes = 4096;
+
+    /// <summary>Creates the moderation audit reason for a post that matched a configured phrase.</summary>
+    /// <param name="watchPhrase">The configured watch phrase the post matched.</param>
+    /// <returns>The audit reason saved with the label decision.</returns>
+    internal static string CreateReason(string watchPhrase) =>
+        $"Matched the configured watch phrase \"{watchPhrase}\".";
 
     /// <summary>Builds a durable account-label action for a matched source post.</summary>
     /// <param name="source">The post URI and CID that caused the decision.</param>
     /// <param name="sequence">The source event sequence.</param>
     /// <param name="authorDid">The author's DID.</param>
     /// <param name="issuerDid">The label-issuing bot DID.</param>
+    /// <param name="watchPhrase">The configured watch phrase the post matched.</param>
     /// <param name="options">The configured labeler settings.</param>
     /// <returns>A complete pending label action.</returns>
     public static BotAction ForAccount(
@@ -62,6 +71,7 @@ internal static class LabelActions
         long sequence,
         string authorDid,
         string issuerDid,
+        string watchPhrase,
         BotLabelerOptions options) =>
         Create(
             source,
@@ -73,7 +83,7 @@ internal static class LabelActions
                 issuerDid,
                 options.Service,
                 options.LabelValue,
-                Reason,
+                CreateReason(watchPhrase),
                 LabelActionTargetKind.Account,
                 authorDid,
                 null,
@@ -83,12 +93,14 @@ internal static class LabelActions
     /// <param name="source">The post URI and exact CID that caused the decision.</param>
     /// <param name="sequence">The source event sequence.</param>
     /// <param name="issuerDid">The label-issuing bot DID.</param>
+    /// <param name="watchPhrase">The configured watch phrase the post matched.</param>
     /// <param name="options">The configured labeler settings.</param>
     /// <returns>A complete pending label action.</returns>
     public static BotAction ForRecord(
         StrongReference source,
         long sequence,
         string issuerDid,
+        string watchPhrase,
         BotLabelerOptions options) =>
         Create(
             source,
@@ -100,7 +112,7 @@ internal static class LabelActions
                 issuerDid,
                 options.Service,
                 options.LabelValue,
-                Reason,
+                CreateReason(watchPhrase),
                 LabelActionTargetKind.Record,
                 null,
                 source.Uri.ToString(),

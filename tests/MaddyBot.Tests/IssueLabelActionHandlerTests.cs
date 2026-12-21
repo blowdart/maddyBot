@@ -45,7 +45,7 @@ public sealed class IssueLabelActionHandlerTests
         Assert.Equal(1, client.Issuances);
         Assert.Equal(0, remote.TargetReads);
         Assert.Equal("not-dotnet-aspire", client.Value);
-        Assert.Equal("Matched the configured .NET Aspire watch phrase.", client.Reason);
+        Assert.Equal("Matched the configured watch phrase \".NET Aspire\".", client.Reason);
         Assert.Equal(LabelTargetKind.Account, client.Target!.Kind);
         Assert.Equal(new Did(TestRecords.AuthorDid), client.Target.Repository);
         Assert.Null(client.Target.RecordUri);
@@ -128,6 +128,7 @@ public sealed class IssueLabelActionHandlerTests
             new StrongReference(earlier.SourceUri, new Cid(RecreatedPostCid)),
             earlier.SourceSequence + 1,
             options.Did,
+            ".NET Aspire",
             options.Labeler!) with
         {
             Status = "uncertain"

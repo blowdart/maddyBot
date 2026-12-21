@@ -50,13 +50,14 @@ internal static partial class ReplyPolicy
         JetstreamEvent item,
         DateTimeOffset startedAt,
         BotOptions options) =>
-        Create(item, startedAt, options, out _);
+        Create(item, startedAt, options, out _, out _);
 
-    /// <summary>Creates saved reply intent and returns its source reference for sibling actions.</summary>
+    /// <summary>Creates saved reply intent and returns its source reference and matched phrase for sibling actions.</summary>
     /// <param name="item">The next sequential replay event.</param>
     /// <param name="startedAt">The durable first-run eligibility cutoff.</param>
     /// <param name="options">The sample's exclusions, watch phrases, and reply choices.</param>
     /// <param name="source">When a reply is returned, contains its source post's URI and CID; otherwise, <see langword="null"/>.</param>
+    /// <param name="matchedPhrase">When a reply is returned, contains the first configured watch phrase the post matched; otherwise, <see langword="null"/>.</param>
     /// <returns>The complete fixed-key reply, or <see langword="null"/> when no reply is needed.</returns>
     /// <exception cref="InvalidDataException">Required v2 event identity or timing is missing.</exception>
     /// <exception cref="MalformedEventException">The source post is missing, malformed, or violates SDK validation constraints.</exception>
@@ -64,9 +65,11 @@ internal static partial class ReplyPolicy
         JetstreamEvent item,
         DateTimeOffset startedAt,
         BotOptions options,
-        out StrongReference? source)
+        out StrongReference? source,
+        out string? matchedPhrase)
     {
         source = null;
+        matchedPhrase = null;
 
         // Updates and sync backfills are not new posts. Eligibility is checked before decoding
         // post content, so excluded authors and irrelevant operations take the cheap path.
@@ -107,8 +110,12 @@ internal static partial class ReplyPolicy
         // deliberately want a different policy for old posts, updates, backfills or exclusions.
         string text = NormalizePhrase(post.Text ?? "");
 
-        if (!options.WatchPhrases.Any(phrase =>
-            text.Contains(NormalizePhrase(phrase), StringComparison.OrdinalIgnoreCase)))
+        // Keep the configured phrase, not the post text, so label audit reasons explain the match
+        // without copying user content into moderation records.
+        string? phrase = options.WatchPhrases.FirstOrDefault(candidate =>
+            text.Contains(NormalizePhrase(candidate), StringComparison.OrdinalIgnoreCase));
+
+        if (phrase is null)
         {
             return null;
         }
@@ -136,6 +143,7 @@ internal static partial class ReplyPolicy
         // Pick random text, createdAt, and a record key once. After the reader commits this work,
         // retries must reuse all three so a lost response can be reconciled at a known URI.
         source = parent;
+        matchedPhrase = phrase;
 
         return BotActions.Reply(
             parent,
@@ -162,10 +170,11 @@ internal sealed partial class MaddyReplyPolicy(
     {
         BotAction? reply;
         StrongReference? source;
+        string? matchedPhrase;
 
         try
         {
-            reply = ReplyPolicy.Create(item, startedAt, options, out source);
+            reply = ReplyPolicy.Create(item, startedAt, options, out source, out matchedPhrase);
         }
         catch (MalformedEventException exception) when (item is JetstreamCommitEvent commit)
         {
@@ -198,6 +207,8 @@ internal sealed partial class MaddyReplyPolicy(
         {
             StrongReference parent = source
                 ?? throw new InvalidOperationException("A matched post has no source reference.");
+            string phrase = matchedPhrase
+                ?? throw new InvalidOperationException("A matched post has no matched watch phrase.");
 
             if (labelerOptions.LabelAuthors)
             {
@@ -206,6 +217,7 @@ internal sealed partial class MaddyReplyPolicy(
                     reply.SourceSequence,
                     parent.Uri.Authority.ToString(),
                     options.Did,
+                    phrase,
                     labelerOptions));
             }
 
@@ -215,6 +227,7 @@ internal sealed partial class MaddyReplyPolicy(
                     parent,
                     reply.SourceSequence,
                     options.Did,
+                    phrase,
                     labelerOptions));
             }
         }

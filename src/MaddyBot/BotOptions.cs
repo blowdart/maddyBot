@@ -48,6 +48,15 @@ internal sealed class BotOptions : idunno.Bluesky.BotSdk.BotOptions
         }
 
         Labeler?.Validate();
+
+        // Label reasons include the matched phrase, so reject phrases the labeler SDK would refuse.
+        if (Labeler is not null &&
+            WatchPhrases.Any(phrase =>
+                System.Text.Encoding.UTF8.GetByteCount(LabelActions.CreateReason(phrase)) > LabelActions.MaxReasonBytes))
+        {
+            throw new InvalidOperationException(
+                $"Each Bot:WatchPhrases entry must fit in a {LabelActions.MaxReasonBytes}-byte label audit reason when Bot:Labeler is configured.");
+        }
     }
 
     /// <summary>Validates the local backfill settings without requiring replay, reply, or stored credential settings.</summary>
