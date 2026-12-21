@@ -129,8 +129,12 @@ reply helper and include the new action in the returned collection.
 ### Labeler actions
 
 Labeling requires a separately deployed and configured labeler host and an
-active issuance policy for the bot's DID. Keep the bot labels disabled until
-the host, signing identity, policy, and public endpoints have been verified.
+active issuance policy for the bot's DID. The bot account is the labeler, so the
+host's labeler DID must be `Bot:Did`. The bot and backfill both use `Bot:Did` as
+the labeler identity for service authentication. A host with any other DID
+rejects every issuance and receipt request, and queued labels keep retrying.
+Keep the bot labels disabled until the host, signing identity, policy, and
+public endpoints have been verified.
 Then set `Bot__Labeler__Service` to the root HTTPS origin and
 `Bot__Labeler__LabelValue` to `not-dotnet-aspire`. Author and post labels are
 enabled by default when the section is present; set
@@ -441,9 +445,11 @@ reply. These rules only affect matching, not the original post or reply text.
 Restart to pick up changed settings; the bot won't revisit posts it has already
 processed.
 
-The bot never enqueues actions for its own DID or an excluded DID. Each sender
-checks exclusions again before writing, including already queued work after a
-restart. DIDs are compared ordinally. Settings are read at startup; restart to
+The bot never enqueues actions for its own DID or an excluded DID. The reply and
+label handlers check exclusions again before writing, including already queued
+work after a restart. The SDK's built-in list handler does not, so an author
+excluded after their list action was queued can still be added to the list.
+DIDs are compared ordinally. Settings are read at startup; restart to
 apply changes. A newly excluded DID cannot undo a reply already sent or an
 in-flight request admitted before shutdown.
 
@@ -795,7 +801,9 @@ docker build --platform linux/amd64 --file src\MaddyBot.Labeler.Pages\Dockerfile
 ```
 
 `deploy` is off by default, so a run only builds and pushes the image; use that
-first run to create the labeler app from it. Then set `DIGITALOCEAN_LABELER_APP_ID` and
+first run to create the labeler app from it. Configure the host's labeler
+identity as the bot account's DID (`Bot:Did`); the bot doesn't support a labeler
+with a separate DID. Then set `DIGITALOCEAN_LABELER_APP_ID` and
 `DIGITALOCEAN_LABELER_SERVICE_NAME` in the `release` environment. The labeler
 script has the same VPC, recheck, single-write and no-automatic-retry safeguards
 as the bot's, with its own offline tests. It requires the existing service to use
