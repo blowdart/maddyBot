@@ -156,13 +156,26 @@ same operation identifier and payload. The labeler agent makes a service-auth
 request and an issuance request per label, so labeling both targets adds
 requests to the account's existing rate budget.
 
-The label definition is created in the labeler's moderation policy, not in
-MaddyBot configuration. For this sample it should use the value
-`not-dotnet-aspire`, display name and description `Said .NET Aspire`, severity
-`inform`, no blurring, default user setting `warn`, and no expiry. Configure
-both account and `app.bsky.feed.post` record subjects. Record labels must retain
-the CID supplied by the bot. The host's Terms, Privacy, report, and appeal
-settings are separate from this policy.
+The label definition is created in the labeler's moderation policy (in Xenon,
+**Policy**), not in MaddyBot configuration. The policy owns the label's display
+name, description and default presentation; the bot only needs its value. For
+this sample, declare `not-dotnet-aspire` with severity `inform`, no blurring and
+default user setting `warn`, and add an English translation giving its name and
+description. Under **Where moderators can apply labels**, allow accounts and
+content restricted to `app.bsky.feed.post`. Record labels must retain the CID
+supplied by the bot.
+
+**What people can report** and **Accepted report reasons** are separate from
+labeling permissions. The sample's Terms page tells people to report or appeal
+with the reason **Other**, so accept accounts and content
+(`app.bsky.feed.post` and `app.bsky.actor.profile`, which Bluesky needs to offer
+account reports) with the **Other** and **Appeal** reasons, including their
+legacy variants. Don't use **Match policy reporting scope** for this: it would
+also allow labeling profile records.
+
+The operator Terms and Privacy pages deliberately don't name individual labels
+or quote their text. They point to the published policy instead, so adding,
+renaming or rewording a label in Xenon doesn't require a new labeler image.
 
 To preview account backfill candidates, configure `Bot:NaughtyStepListUri`,
 `Bot:Handle`, `Bot:Did`, and `Bot:Labeler`, then run:
