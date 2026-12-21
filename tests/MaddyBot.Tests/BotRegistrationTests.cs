@@ -31,6 +31,9 @@ public sealed class BotRegistrationTests
         Assert.Equal(3, provider.GetServices<IHostedService>().Count());
         Assert.IsType<ExcludingReplyActionHandler>(
             Assert.Single(provider.GetServices<IBotActionHandler>(), handler => handler.Kind == "reply"));
+        Assert.IsType<IssueLabelActionHandler>(
+            Assert.Single(provider.GetServices<IBotActionHandler>(), handler => handler.Kind == "issue-label"));
+        Assert.IsType<LabelerClientFactory>(provider.GetRequiredService<ILabelerClientFactory>());
         Assert.IsType<PostgreSqlDatabaseProvider>(provider.GetRequiredService<IDatabaseProvider>());
         BotReplayProgress progress = provider.GetRequiredService<BotReplayProgress>();
         Assert.Same(progress, provider.GetRequiredService<BotReplayProgress>());

@@ -33,7 +33,9 @@ public sealed class PolicyTests
                 ["Bot:ArchiveApiKey"] = "not-a-real-key",
                 ["Bot:NaughtyStepListUri"] = OwnedListUri,
                 ["Bot:NeverReplyToDids:0"] = TestRecords.AuthorDid,
-                ["Bot:DatabaseCaCertificate"] = "test-only-pem"
+                ["Bot:DatabaseCaCertificate"] = "test-only-pem",
+                ["Bot:Labeler:Service"] = "https://labels.example.test",
+                ["Bot:Labeler:LabelValue"] = "not-dotnet-aspire"
             }).Build();
         BotOptions options = configuration.GetRequiredSection("Bot").Get<BotOptions>()!;
         options.Validate();
@@ -46,6 +48,8 @@ public sealed class PolicyTests
         Assert.True(options.Excludes(TestRecords.AuthorDid));
         Assert.True(options.Excludes(TestRecords.BotDid));
         Assert.Equal("test-only-pem", options.DatabaseCaCertificate);
+        Assert.Equal("https://labels.example.test", options.Labeler!.Service);
+        Assert.Equal("not-dotnet-aspire", options.Labeler.LabelValue);
     }
 
     /// <summary>Matches accepted aliases and separators without crossing sentence punctuation or line breaks.</summary>
@@ -140,6 +144,103 @@ public sealed class PolicyTests
         using JsonDocument payload = JsonDocument.Parse(batch[1].RecordJson);
         Assert.Equal(OwnedListUri, payload.RootElement.GetProperty("list").GetString());
         Assert.Equal(TestRecords.AuthorDid, payload.RootElement.GetProperty("subject").GetString());
+    }
+
+    /// <summary>Queues stable account and exact-version post labels with the reply for an eligible match.</summary>
+    [Fact]
+    public void MatchingPostQueuesConfiguredLabels()
+    {
+        BotOptions options = TestRecords.Options();
+        options.Labeler = new BotLabelerOptions
+        {
+            Service = "https://labels.example.test"
+        };
+        MaddyReplyPolicy policy = new(options, NullLogger<MaddyReplyPolicy>.Instance);
+        JetstreamCommitEvent item = TestRecords.Event();
+
+        IReadOnlyList<BotAction> batch = policy.Evaluate(item, TestRecords.Start);
+        IReadOnlyList<BotAction> repeatedBatch = policy.Evaluate(item, TestRecords.Start);
+
+        Assert.Equal(["reply", "issue-label", "issue-label"], batch.Select(action => action.ActionKind));
+        Assert.Equal(["account", "post"], batch.Skip(1).Select(action => action.ActionKey));
+        Assert.Equal(batch.Skip(1).Select(action => action.RecordJson), repeatedBatch.Skip(1).Select(action => action.RecordJson));
+
+        LabelActionPayload account = JsonSerializer.Deserialize(
+            batch[1].RecordJson,
+            MaddyBotJsonContext.Default.LabelActionPayload)!;
+        Assert.Equal(LabelActionTargetKind.Account, account.TargetKind);
+        Assert.Equal(TestRecords.AuthorDid, account.AccountDid);
+        Assert.Null(account.RecordUri);
+        Assert.Null(account.RecordCid);
+        Assert.Equal(options.Did, account.IssuerDid);
+        Assert.Equal("not-dotnet-aspire", account.LabelValue);
+        Assert.StartsWith("maddybot:label:", account.OperationId, StringComparison.Ordinal);
+
+        LabelActionPayload record = JsonSerializer.Deserialize(
+            batch[2].RecordJson,
+            MaddyBotJsonContext.Default.LabelActionPayload)!;
+        Assert.Equal(LabelActionTargetKind.Record, record.TargetKind);
+        Assert.Equal(batch[2].SourceUri.ToString(), record.RecordUri);
+        Assert.Equal(TestRecords.CidValue, record.RecordCid);
+        Assert.Null(record.AccountDid);
+    }
+
+    /// <summary>Records the configured phrase that matched, not a fixed phrase, in label audit reasons.</summary>
+    [Fact]
+    public void LabelReasonsRecordTheMatchedConfiguredPhrase()
+    {
+        BotOptions options = TestRecords.Options();
+        options.WatchPhrases = ["unrelated phrase", "dotnet aspire"];
+        options.Labeler = new BotLabelerOptions
+        {
+            Service = "https://labels.example.test"
+        };
+        MaddyReplyPolicy policy = new(options, NullLogger<MaddyReplyPolicy>.Instance);
+
+        IReadOnlyList<BotAction> batch = policy.Evaluate(TestRecords.Event("I love .NET Aspire"), TestRecords.Start);
+
+        Assert.All(
+            batch.Where(action => action.ActionKind == "issue-label"),
+            action => Assert.Equal(
+                "Matched the configured watch phrase \"dotnet aspire\".",
+                JsonSerializer.Deserialize(action.RecordJson, MaddyBotJsonContext.Default.LabelActionPayload)!.Reason));
+    }
+
+    /// <summary>Rejects watch phrases whose label audit reason the labeler SDK would refuse.</summary>
+    [Fact]
+    public void RejectsWatchPhrasesTooLongForLabelReasons()
+    {
+        BotOptions options = TestRecords.Options();
+        options.WatchPhrases = [new string('a', LabelActions.MaxReasonBytes)];
+        options.Validate();
+
+        options.Labeler = new BotLabelerOptions
+        {
+            Service = "https://labels.example.test"
+        };
+
+        Assert.Contains("Bot:WatchPhrases", Assert.Throws<InvalidOperationException>(options.Validate).Message);
+    }
+
+    /// <summary>Requires a valid root HTTPS labeler origin and protocol-safe label value.</summary>
+    /// <param name="service">The configured labeler service origin.</param>
+    /// <param name="value">The configured label value.</param>
+    [Theory]
+    [InlineData("http://labels.example.test", "not-dotnet-aspire")]
+    [InlineData("https://labels.example.test/path", "not-dotnet-aspire")]
+    [InlineData("https://labels.example.test", "-not-dotnet-aspire")]
+    [InlineData("https://labels.example.test", "not-dotnet-aspire-")]
+    [InlineData("https://labels.example.test", "Not-dotnet-aspire")]
+    public void RejectsInvalidLabelerConfiguration(string service, string value)
+    {
+        BotOptions options = TestRecords.Options();
+        options.Labeler = new BotLabelerOptions
+        {
+            Service = service,
+            LabelValue = value
+        };
+
+        Assert.Contains("Bot:Labeler", Assert.Throws<InvalidOperationException>(options.Validate).Message);
     }
 
     /// <summary>Preserves the existing thread root when replying to a reply.</summary>

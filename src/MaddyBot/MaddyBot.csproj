@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
     <AssemblyTitle>Bluesky Watcher and Reply Bot</AssemblyTitle>
-    <Description>Watches Bluesky posts and replies to matching content.</Description>
+    <Description>Watches Bluesky posts and replies to matching content, with optional labeler integration.</Description>
     <UserSecretsId>maddybot-development</UserSecretsId>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <PublishAot>true</PublishAot>
@@ -13,6 +13,7 @@
     <PackageReference Include="System.CommandLine" />
     <PackageReference Include="idunno.Bluesky.BotSdk" />
     <PackageReference Include="idunno.Bluesky.BotSdk.PostgreSQL" />
+    <PackageReference Include="idunno.Bluesky.Labeler.Agent" />
     <InternalsVisibleTo Include="MaddyBot.Tests" />
   </ItemGroup>
 </Project>

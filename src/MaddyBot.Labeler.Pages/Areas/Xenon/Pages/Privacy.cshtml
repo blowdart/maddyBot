@@ -1,0 +1,45 @@
+@page
+@{
+    ViewData["Title"] = "Privacy";
+}
+<h1>Privacy notice</h1>
+<section class="panel">
+    <h2>Who operates this service</h2>
+    <p>This is the MaddyBot labeler. It is run by the Bluesky account <a href="https://bsky.app/profile/blowdart.me">@@blowdart.me</a> (the operator), which is responsible for how personal information is used here. Contact the operator by email at <a href="mailto:maddybot@@idunno.org">maddybot@@idunno.org</a> or through that account for privacy questions or requests.</p>
+    <p>The service publishes the <strong>Said .NET Aspire</strong> label, which MaddyBot applies automatically to posts that mention ".NET Aspire" or "dotnet Aspire" and to the accounts that wrote them. It also accepts reports and appeals about posts and accounts.</p>
+    <h2>Where information is held</h2>
+    <p>This service and its database are hosted by DigitalOcean in the United States, and the operator does not move the information this service holds to any other country. DigitalOcean makes and stores the database's backups itself; see <a href="https://www.digitalocean.com/legal/privacy-policy">DigitalOcean's privacy policy</a> for how it handles them.</p>
+    <p>Published labels are public by design. Anyone, anywhere, can subscribe to or query them, and other services may keep copies.</p>
+    <h2>Logging and analytics</h2>
+    <p>This service does not use analytics, advertising or tracking, and does not keep its own request logs. It writes operational messages, such as start-up notices, warnings and errors, to its console. Those messages can include the account IDs (DIDs) or content addresses (AT URIs) involved in a failed action. DigitalOcean, the hosting provider, keeps that console output for a limited time under its own policies. Delivering a request over the internet still requires DigitalOcean's network to handle your IP address, and DigitalOcean may keep network and security records as described in its privacy policy.</p>
+    <h2>Sign-in and browser storage</h2>
+    <p>Only team members sign in. Signing in uses Bluesky OAuth, which asks your account's services to confirm who you are and approve access. The service uses your verified account ID (DID), sign-in details and session information, and stores sign-in tokens in its database. Cookies keep you signed in and protect forms against requests made without your permission.</p>
+    <p>These cookies are for sign-in and security, not advertising. Blocking or clearing them may stop sign-in or form submissions from working. Signing out ends your browser session, but does not delete moderation records or the audit log.</p>
+    <p>Choosing Light or Dark saves that preference in this browser. Choosing System removes it and follows your device's appearance setting. Your choice to display UTC or local time is also saved in this browser. Clearing browser storage resets both. Neither is saved to your account or shared with other devices.</p>
+    <p>Media filter preferences are saved on this service against your verified account ID, so your blur, grayscale and translucent choices follow you across browsers. They are not published as labels, shared with other moderators or sent to Bluesky.</p>
+    <h2>Moderation and administration records</h2>
+    <p>The service keeps team membership, permissions and status; reports and who submitted them; appeals; account IDs (DIDs), content addresses (AT URIs) and specific content versions (CIDs); case assignments, notes and decisions; published policies; label changes; and an audit log of reasons, times and tracking IDs.</p>
+    <p>These records let the operator review moderation, control access, recover interrupted work and account for every action. Handles can change, so the service keeps account IDs to identify people and their actions.</p>
+    <h2>Why this information is used</h2>
+    <p>The operator uses this information on the basis of legitimate interests:</p>
+    <ul>
+        <li>running an optional, informational labeling service that people choose to subscribe to;</li>
+        <li>handling reports and appeals fairly;</li>
+        <li>keeping the service and its sign-in secure;</li>
+        <li>keeping an accountable record of moderation decisions.</li>
+    </ul>
+    <p>Labels are based only on public posts. They do not hide content, and anyone can turn them off or ignore them in their moderation settings.</p>
+    <p>Team members' information is used so they can sign in and carry out the moderation work they have agreed to do.</p>
+    <p>You can object to the use of your information by contacting the operator. Some records may still need to be kept where the operator has compelling reasons, such as accountability for past decisions, or where needed for legal claims.</p>
+    <h2>External services and disclosures</h2>
+    <p>When a team member types a handle to add a team member, their browser sends the search text directly to Bluesky's public account-search service for suggestions.</p>
+    <p>Sign-in, account checks and labeling may contact Bluesky and other AT Protocol services, the account directory (PLC), and servers listed by an account's identity documents or handle. Previews ask the public Bluesky content service (AppView) and Bluesky's image servers (CDN) for the account or content. Those services see this server's network information and the identifiers requested. Verified handles are saved temporarily to reduce repeated lookups.</p>
+    <p>Moderation and administration records are visible only to team members, as their permissions allow, and are handled by DigitalOcean as the hosting provider. They are not otherwise shared unless the law requires it.</p>
+    <p>Published labels show the labeler, the account or post labeled, the label value, times and other information covered by the label's signature. They do not include report text or private case notes.</p>
+    <h2>Retention and your choices</h2>
+    <p>Moderation records, reports, appeals, label history and the audit log are kept indefinitely, including after you sign out or leave the team, and remain in backups. Suspending or removing a member, withdrawing a label or closing a case does not delete these records or copies held by other services.</p>
+    <p>Contact the operator by email at <a href="mailto:maddybot@@idunno.org">maddybot@@idunno.org</a> or through <a href="https://bsky.app/profile/blowdart.me">@@blowdart.me</a> to ask to access, correct, limit the use of, or delete your personal information, or exercise other rights provided by law. Some records may need to be kept for security, accountability or legal reasons. Where applicable, you can also contact the relevant data protection authority.</p>
+    <p>Do not include sensitive information that is not needed in a report or appeal.</p>
+    <h2>Related information</h2>
+    <p>Read the <a asp-area="Xenon" asp-page="/Terms">terms and conditions</a>. The operator will announce important changes to this notice through <a href="https://bsky.app/profile/blowdart.me">@@blowdart.me</a> on Bluesky.</p>
+</section>

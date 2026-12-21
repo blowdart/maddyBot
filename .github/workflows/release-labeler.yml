@@ -1,0 +1,200 @@
+name: Release labeler
+
+# Verifies an upstream labeler host image, builds MaddyBot's labeler image on that exact
+# digest (adding only the operator Terms and Privacy pages), smoke-tests the pages, pushes
+# the result to DigitalOcean Container Registry, then optionally selects it in the separate
+# labeler App Platform app.
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_digest:
+        description: Upstream ghcr.io/blowdart/idunno-bluesky-labeler-postgresql digest (sha256:...)
+        required: true
+        type: string
+      signer_ref:
+        description: Upstream ref whose publish-labeler-images workflow signed the image
+        required: true
+        default: refs/heads/version/v10.0.0
+        type: string
+      deploy:
+        description: Deploy after pushing (requires the labeler app and its database in US regions; the script fails closed otherwise)
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: labeler-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Verify, build and deploy labeler image
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: release
+    env:
+      SOURCE_IMAGE: ghcr.io/blowdart/idunno-bluesky-labeler-postgresql
+      SOURCE_REPOSITORY: blowdart/idunno.Bluesky
+      SIGNING_WORKFLOW: https://github.com/blowdart/idunno.Bluesky/.github/workflows/publish-labeler-images.yml
+      REGISTRY: idunno-registry
+      REPOSITORY: maddybot-labeler
+      SOURCE_DIGEST: ${{ inputs.image_digest }}
+      SIGNER_REF: ${{ inputs.signer_ref }}
+    steps:
+      - name: Validate inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+            { echo "::error::image_digest must be sha256: followed by 64 lowercase hex characters."; exit 1; }
+          [[ "$SIGNER_REF" =~ ^refs/(heads/version/v[0-9]+\.[0-9]+\.[0-9]+|tags/v[0-9]+\.[0-9]+\.[0-9]+)$ ]] ||
+            { echo "::error::signer_ref must be refs/heads/version/vX.Y.Z or refs/tags/vX.Y.Z."; exit 1; }
+      - name: Check out release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require successful main CI for this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
+            --commit "$GITHUB_SHA" --branch main --event push --limit 100 \
+            --json databaseId,status,conclusion)
+          echo "$runs" | jq -e 'sort_by(.databaseId) | last |
+            .status == "completed" and .conclusion == "success"' >/dev/null ||
+            { echo "::error::The latest main push CI run for this commit must have completed successfully. No CI rerun was requested."; exit 1; }
+      - name: Check labeler deployment script
+        run: python3 -B -m unittest discover -s scripts -p test_deploy_labeler_digitalocean.py
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Verify upstream attestation and signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source="$SOURCE_IMAGE@$SOURCE_DIGEST"
+          gh attestation verify "oci://$source" --repo "$SOURCE_REPOSITORY"
+          cosign verify "$source" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "$SIGNING_WORKFLOW@$SIGNER_REF" > /dev/null
+          {
+            echo "### Verified upstream image"
+            echo "\`$source\`"
+            echo "Signed by \`$SIGNING_WORKFLOW@$SIGNER_REF\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Build labeler image on the verified digest
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="registry.digitalocean.com/$REGISTRY/$REPOSITORY:$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          docker build --platform linux/amd64 \
+            --file src/MaddyBot.Labeler.Pages/Dockerfile \
+            --build-arg "LABELER_IMAGE=$SOURCE_IMAGE@$SOURCE_DIGEST" \
+            --tag "$image" .
+      - name: Smoke-test operator pages with a throwaway database
+        shell: bash
+        run: |
+          set -euo pipefail
+          network="labeler-smoke-$GITHUB_RUN_ID"
+          cleanup() {
+            docker rm -f labeler-smoke-host labeler-smoke-db > /dev/null 2>&1 || true
+            docker network rm "$network" > /dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          umask 077
+          # Throwaway credentials and key for this test only; nothing here is a production secret.
+          password=$(openssl rand -hex 16)
+          key=$(openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt | base64 -w0)
+          did="did:plc:abcdefghijklmnopqrstuvwx"
+          docker network create "$network" > /dev/null
+          docker run -d --name labeler-smoke-db --network "$network" \
+            -e POSTGRES_PASSWORD="$password" -e POSTGRES_DB=labeler postgres:18 > /dev/null
+          for _ in $(seq 1 30); do
+            docker exec labeler-smoke-db pg_isready -U postgres -d labeler > /dev/null 2>&1 && break
+            sleep 2
+          done
+          docker run -d --name labeler-smoke-host --network "$network" -p 127.0.0.1:18080:8080 \
+            -e "Labeler__IssuerDid=$did" \
+            -e Labeler__PublicEndpoint=https://labeller.example.test \
+            -e "Labeler__AdministrationAudience=$did#labeler_admin" \
+            -e "Labeler__ConnectionString=Host=labeler-smoke-db;Username=postgres;Password=$password;Database=labeler" \
+            -e Labeler__DatabaseProvider=postgresql \
+            -e Labeler__SigningKeys__0__Id=smoke-key \
+            -e "Labeler__SigningKeys__0__PrivateKeyBase64=$key" \
+            -e Labeler__InitialSigningKeyId=smoke-key \
+            -e Labeler__DeclaredLabels=not-dotnet-aspire \
+            -e LabelerModeration__Enabled=true \
+            -e LabelerUI__Enabled=true \
+            "$IMAGE" > /dev/null
+          ready=false
+          for _ in $(seq 1 60); do
+            if curl --fail --silent --max-time 5 http://127.0.0.1:18080/health/labeler/ready > /dev/null; then ready=true; break; fi
+            sleep 2
+          done
+          [[ "$ready" == true ]] || { docker logs labeler-smoke-host 2>&1 | tail -n 50; echo "::error::The labeler image did not become ready."; exit 1; }
+          for page in Terms Privacy; do
+            body=$(curl --fail --silent --show-error --max-time 10 "http://127.0.0.1:18080/Xenon/$page")
+            grep -q 'MaddyBot labeler' <<< "$body" ||
+              { echo "::error::/Xenon/$page is not MaddyBot's operator page."; exit 1; }
+            grep -q 'blowdart.me' <<< "$body" ||
+              { echo "::error::/Xenon/$page does not name the operator account."; exit 1; }
+            grep -q 'mailto:maddybot@idunno.org' <<< "$body" ||
+              { echo "::error::/Xenon/$page does not show the operator contact email."; exit 1; }
+          done
+          privacy=$(curl --fail --silent --show-error --max-time 10 http://127.0.0.1:18080/Xenon/Privacy)
+          grep -q 'does not keep its own request logs' <<< "$privacy" ||
+            { echo "::error::The Privacy page does not explain operational console logging."; exit 1; }
+          grep -q 'on the basis of legitimate interests' <<< "$privacy" ||
+            { echo "::error::The Privacy page does not explain its lawful basis."; exit 1; }
+          status=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 10 http://127.0.0.1:18080/Xenon)
+          [[ "$status" == 302 ]] || { echo "::error::/Xenon should still require sign-in; got HTTP $status."; exit 1; }
+      - name: Push image with short-lived registry credentials
+        id: push
+        env:
+          DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$DIGITALOCEAN_ACCESS_TOKEN" || { echo "::error::Set release environment secret DIGITALOCEAN_ACCESS_TOKEN."; exit 1; }
+          umask 077
+          config=$(mktemp -d)
+          trap 'rm -f "$config/config.json"; rmdir "$config"' EXIT
+          curl --fail --silent --show-error --max-time 60 --get \
+            --header "Authorization: Bearer $DIGITALOCEAN_ACCESS_TOKEN" \
+            --data-urlencode read_write=true --data-urlencode expiry_seconds=3600 \
+            "https://api.digitalocean.com/v2/registries/$REGISTRY/docker-credentials" > "$config/config.json"
+          docker --config "$config" push "$IMAGE"
+          reference=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
+          digest="${reference##*@}"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::No valid pushed image digest."; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Published labeler image"
+            echo "\`$IMAGE\`"
+            echo "\`$digest\`"
+            echo "Built on \`$SOURCE_IMAGE@$SOURCE_DIGEST\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Update labeler web service and wait for deployment
+        if: ${{ inputs.deploy }}
+        env:
+          DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+          APP_ID: ${{ vars.DIGITALOCEAN_LABELER_APP_ID }}
+          SERVICE_NAME: ${{ vars.DIGITALOCEAN_LABELER_SERVICE_NAME }}
+          IMAGE_DIGEST: ${{ steps.push.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$APP_ID" || { echo "::error::Set release environment variable DIGITALOCEAN_LABELER_APP_ID."; exit 1; }
+          test -n "$SERVICE_NAME" || { echo "::error::Set release environment variable DIGITALOCEAN_LABELER_SERVICE_NAME."; exit 1; }
+          python3 scripts/deploy_labeler_digitalocean.py

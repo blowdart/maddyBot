@@ -18,9 +18,9 @@ namespace MaddyBot;
 // This is the main customization point: decide whether a post matches and, if so, build
 // the reply to save. Start with Bot:WatchPhrases and Bot:Replies in appsettings.json;
 // change the marked sections below when configuration alone cannot express your bot's rules.
-// Return null for no reaction, or the complete saved reply.
+// Return null for no reaction, or the complete saved action batch.
 // Do not publish anything here: the reader must save the work before sending can begin.
-/// <summary>Selects sample-specific matching posts and constructs complete replies without performing remote writes.</summary>
+/// <summary>Selects sample-specific matching posts and constructs complete action batches without performing remote writes.</summary>
 internal static partial class ReplyPolicy
 {
     /// <summary>Provides the generated separator matcher shared by post and configured-phrase normalization.</summary>
@@ -50,13 +50,14 @@ internal static partial class ReplyPolicy
         JetstreamEvent item,
         DateTimeOffset startedAt,
         BotOptions options) =>
-        Create(item, startedAt, options, out _);
+        Create(item, startedAt, options, out _, out _);
 
-    /// <summary>Creates saved reply intent and returns its source reference for sibling actions.</summary>
+    /// <summary>Creates saved reply intent and returns its source reference and matched phrase for sibling actions.</summary>
     /// <param name="item">The next sequential replay event.</param>
     /// <param name="startedAt">The durable first-run eligibility cutoff.</param>
     /// <param name="options">The sample's exclusions, watch phrases, and reply choices.</param>
     /// <param name="source">When a reply is returned, contains its source post's URI and CID; otherwise, <see langword="null"/>.</param>
+    /// <param name="matchedPhrase">When a reply is returned, contains the first configured watch phrase the post matched; otherwise, <see langword="null"/>.</param>
     /// <returns>The complete fixed-key reply, or <see langword="null"/> when no reply is needed.</returns>
     /// <exception cref="InvalidDataException">Required v2 event identity or timing is missing.</exception>
     /// <exception cref="MalformedEventException">The source post is missing, malformed, or violates SDK validation constraints.</exception>
@@ -64,9 +65,11 @@ internal static partial class ReplyPolicy
         JetstreamEvent item,
         DateTimeOffset startedAt,
         BotOptions options,
-        out StrongReference? source)
+        out StrongReference? source,
+        out string? matchedPhrase)
     {
         source = null;
+        matchedPhrase = null;
 
         // Updates and sync backfills are not new posts. Eligibility is checked before decoding
         // post content, so excluded authors and irrelevant operations take the cheap path.
@@ -107,8 +110,12 @@ internal static partial class ReplyPolicy
         // deliberately want a different policy for old posts, updates, backfills or exclusions.
         string text = NormalizePhrase(post.Text ?? "");
 
-        if (!options.WatchPhrases.Any(phrase =>
-            text.Contains(NormalizePhrase(phrase), StringComparison.OrdinalIgnoreCase)))
+        // Keep the configured phrase, not the post text, so label audit reasons explain the match
+        // without copying user content into moderation records.
+        string? phrase = options.WatchPhrases.FirstOrDefault(candidate =>
+            text.Contains(NormalizePhrase(candidate), StringComparison.OrdinalIgnoreCase));
+
+        if (phrase is null)
         {
             return null;
         }
@@ -136,6 +143,7 @@ internal static partial class ReplyPolicy
         // Pick random text, createdAt, and a record key once. After the reader commits this work,
         // retries must reuse all three so a lost response can be reconciled at a known URI.
         source = parent;
+        matchedPhrase = phrase;
 
         return BotActions.Reply(
             parent,
@@ -148,8 +156,8 @@ internal static partial class ReplyPolicy
         (JsonTypeInfo<Post>)BlueskyJsonSerializerOptions.Default.GetTypeInfo(typeof(Post));
 }
 
-/// <summary>Batches the sample's reply and optional author-list action for the SDK.</summary>
-/// <param name="options">The configured matching, reply, and list settings.</param>
+/// <summary>Batches the sample's reply, optional list addition, and configured label actions for the SDK.</summary>
+/// <param name="options">The configured matching, reply, list, and label settings.</param>
 /// <param name="logger">The logger for malformed source records.</param>
 internal sealed partial class MaddyReplyPolicy(
     BotOptions options,
@@ -162,10 +170,11 @@ internal sealed partial class MaddyReplyPolicy(
     {
         BotAction? reply;
         StrongReference? source;
+        string? matchedPhrase;
 
         try
         {
-            reply = ReplyPolicy.Create(item, startedAt, options, out source);
+            reply = ReplyPolicy.Create(item, startedAt, options, out source, out matchedPhrase);
         }
         catch (MalformedEventException exception) when (item is JetstreamCommitEvent commit)
         {
@@ -181,22 +190,49 @@ internal sealed partial class MaddyReplyPolicy(
             return [];
         }
 
-        if (options.NaughtyStepListUri is not { } listUri)
+        List<BotAction> actions = [reply];
+
+        if (options.NaughtyStepListUri is { } listUri)
         {
-            return [reply];
-        }
+            StrongReference parent = source
+                ?? throw new InvalidOperationException("A saved reply has no source reference.");
 
-        StrongReference parent = source
-            ?? throw new InvalidOperationException("A saved reply has no source reference.");
-
-        return
-        [
-            reply,
-            BotActions.AddAuthorToList(
+            actions.Add(BotActions.AddAuthorToList(
                 parent,
                 reply.SourceSequence,
-                new AtUri(listUri))
-        ];
+                new AtUri(listUri)));
+        }
+
+        if (options.Labeler is { } labelerOptions)
+        {
+            StrongReference parent = source
+                ?? throw new InvalidOperationException("A matched post has no source reference.");
+            string phrase = matchedPhrase
+                ?? throw new InvalidOperationException("A matched post has no matched watch phrase.");
+
+            if (labelerOptions.LabelAuthors)
+            {
+                actions.Add(LabelActions.ForAccount(
+                    parent,
+                    reply.SourceSequence,
+                    parent.Uri.Authority.ToString(),
+                    options.Did,
+                    phrase,
+                    labelerOptions));
+            }
+
+            if (labelerOptions.LabelPosts)
+            {
+                actions.Add(LabelActions.ForRecord(
+                    parent,
+                    reply.SourceSequence,
+                    options.Did,
+                    phrase,
+                    labelerOptions));
+            }
+        }
+
+        return actions;
     }
 
     /// <summary>Logs the source record identity while leaving skip auditing and progress to the SDK.</summary>

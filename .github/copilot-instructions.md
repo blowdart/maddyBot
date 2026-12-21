@@ -1,14 +1,15 @@
 ## Overview
 
 `maddyBot` is a C# 13 / .NET 10 sample showing how to build a reliable Bluesky
-watcher and reply bot with `idunno.AtProto` and `idunno.Bluesky`. It reads Jetstream
-archive/live replay and stores progress and reply work in PostgreSQL through
+watcher, reply bot, and optional labeler client with `idunno.AtProto` and `idunno.Bluesky`. It reads Jetstream
+archive/live replay and stores progress and durable actions in PostgreSQL through
 Npgsql and parameterized SQL. There is no Entity Framework.
 
 The published `idunno.Bluesky.BotSdk` package is the durable-action runtime. It supports
 replies, likes, reposts, bookmarks, author membership in curation lists, and
-DI-registered custom action handlers. MaddyBot remains a reply-only consumer;
-runtime source and internal tests belong upstream in `blowdart/idunno.Bluesky`.
+DI-registered custom action handlers. MaddyBot also has a custom label action
+handler using the published Labeler Agent package; label-host runtime and
+internal tests belong upstream in `blowdart/idunno.Bluesky`.
 
 These instructions are adapted from `blowdart/idunno.Bluesky`'s
 `version/v8.0.0` branch. SDK-specific endpoint generation, package publishing,
@@ -60,6 +61,10 @@ that selects the active process during overlapping deployments.
   page before retrying the unchanged saved URI/CID; do not claim fixed-key guarantees.
 * Author-list actions require an existing bot-owned curation list. Do not silently
   add moderation, mute, block, subscription, or list-creation behavior.
+* Label actions must save the full intent and stable operation ID before sending,
+  pin post targets to their source CID, reconcile uncertain receipts before retry,
+  and preserve `NeverReplyToDids` exclusions. Host refusals are logged and retried;
+  never infer success from a missing response.
 * Preserve the existing normal-create, self/excluded-DID, backfill, deletion and
   reply-restriction policies. Malformed-data skipping is explicitly permitted and
   audited as data loss; do not broaden it silently.
@@ -81,9 +86,10 @@ that selects the active process during overlapping deployments.
 
 ## Customization and sample documentation
 
-* Configuration-only changes belong in `Bot:WatchPhrases`, `Bot:Replies` and
-  `Bot:NeverReplyToDids` in `src\MaddyBot\appsettings.json`.
-* Richer detection and reply construction belong in the marked sections of
+* Configuration-only matching, reply, exclusion, list and label settings belong
+  in `src\MaddyBot\appsettings.json`. Labeling remains disabled when `Bot:Labeler`
+  is null.
+* Detection and reply construction belong in the marked sections of
   `ReplyPolicy.Create()`. Keep remote writes out of the reader/policy.
 * `IBotPolicy.Evaluate()` returns complete `BotAction` batches without remote writes.
   `ActionDispatcher` uses versioned `IBotActionHandler` implementations to perform
@@ -91,6 +97,14 @@ that selects the active process during overlapping deployments.
 * `ExcludingReplyActionHandler` wraps the public packaged reply handler to keep
   sample-specific queued author exclusions. Replace, rather than duplicate, the
   built-in reply registration. Always reconcile uncertain writes before rejection.
+* The local label backfill is a separate, dry-run-by-default CLI path. It reads
+  the configured list through a temporary session and must never access the bot
+  database, checkpoint, or lease.
+* `src\MaddyBot.Labeler.Pages` only replaces Xenon's `/Xenon/Terms` and
+  `/Xenon/Privacy` pages in the verified upstream labeler image. Keep it to
+  operator notices; do not add host wiring, services or other page overrides.
+  Keep the notices accurate to the actual deployment and recheck both pages
+  after labeler upgrades.
 * Keep the README customization guide and code signposts synchronized. Remind
   people cloning the sample to change `httpUserAgent` in `Program.cs`.
 * Explain the flow and decisions in plain language. Define terms such as lease
@@ -109,7 +123,8 @@ that selects the active process during overlapping deployments.
 * Configuration binding is source-generated. Preserve AOT/trimming compatibility;
   do not suppress warnings as a substitute for a correct implementation.
 * Versions are centralized in `Directory.Packages.props`. Verify an exact SDK
-  version exists on nuget.org, the source configured in `nuget.config`, before
+  version exists on the source `nuget.config` maps it to (nuget.org, or the blowdart
+  MyGet feed for idunno.AtProto/idunno.Bluesky prereleases) before
   updating; do not guess versions or assume a PR commit is published.
 * Nerdbank.GitVersioning is scoped to the MaddyBot project; version and release intent belong
   in the root `version.json` and do not require Git tags.
