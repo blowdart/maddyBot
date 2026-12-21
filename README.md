@@ -144,9 +144,10 @@ one target.
 Each match queues an account label and a CID-pinned post label alongside its
 reply/list actions. Their audit reason names the configured watch phrase that
 matched, not the post text; with labeling enabled, each phrase must fit in the
-labeler's 4,096-byte reason limit. The post label applies to that precise record version,
-not later edits. The post operation identifier also includes that CID, so a
-new post at a reused record URI cannot be confirmed by an old receipt.
+labeler's 4,096-byte reason limit. The post label applies to that precise record
+version, not later edits. Both account and post operation identifiers include
+the source post CID, so a recreated post at a reused record URI cannot be
+confirmed by an old receipt.
 The host recognizes an already-active matching label as a no-op. Labeling is
 independent of reply restrictions, but authors in
 `Bot:NeverReplyToDids` are excluded from both actions. A refusal is logged and

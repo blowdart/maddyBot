@@ -146,6 +146,92 @@ public sealed class IssueLabelActionHandlerTests
         Assert.Equal(0, client.Issuances);
     }
 
+    /// <summary>Does not complete a recreated account label from the earlier source post's receipt.</summary>
+    [Fact]
+    public async Task RecreatedAccountDoesNotReconcileFromPreviousVersionReceipt()
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction earlier = LabelAction(options, "account");
+        BotAction recreated = LabelActions.ForAccount(
+            new StrongReference(earlier.SourceUri, new Cid(RecreatedPostCid)),
+            earlier.SourceSequence + 1,
+            TestRecords.AuthorDid,
+            options.Did,
+            ".NET Aspire",
+            options.Labeler!) with
+        {
+            Status = "uncertain"
+        };
+        FakeClient client = new(Success(recreated), Success(earlier));
+        IssueLabelActionHandler handler = new(
+            options,
+            new FakeFactory(client),
+            NullLogger<IssueLabelActionHandler>.Instance);
+
+        handler.Validate(recreated);
+        await Assert.ThrowsAsync<RemoteFailureException>(() =>
+            handler.ReconcileAsync(recreated, new FakeRemote(), CancellationToken.None));
+
+        Assert.NotEqual(
+            JsonSerializer.Deserialize(
+                earlier.RecordJson,
+                MaddyBotJsonContext.Default.LabelActionPayload)!.OperationId,
+            JsonSerializer.Deserialize(
+                recreated.RecordJson,
+                MaddyBotJsonContext.Default.LabelActionPayload)!.OperationId);
+        Assert.Equal(0, client.Issuances);
+    }
+
+    /// <summary>Resubmits a legacy account action when its old receipt cannot identify the source version.</summary>
+    [Fact]
+    public async Task LegacyAccountReceiptRequiresResubmittingSavedIntent()
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction action = LegacyAccountAction(options);
+        FakeClient client = new(Success(action), Success(action));
+        IssueLabelActionHandler handler = new(
+            options,
+            new FakeFactory(client),
+            NullLogger<IssueLabelActionHandler>.Instance);
+        FakeRemote remote = new();
+
+        handler.Validate(action);
+        Assert.Null(await handler.ReconcileAsync(action, remote, CancellationToken.None));
+        BotActionResult issued = await handler.ExecuteAsync(action, remote, CancellationToken.None);
+
+        Assert.True(issued.Succeeded);
+        Assert.Equal(
+            JsonSerializer.Deserialize(
+                action.RecordJson,
+                MaddyBotJsonContext.Default.LabelActionPayload)!.OperationId,
+            client.IssuedOperationId);
+    }
+
+    /// <summary>Keeps legacy account receipts uncertain when the saved action may no longer be issued.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LegacyAccountReceiptDoesNotBypassExclusionOrDeletion(bool deleted)
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction action = LegacyAccountAction(options) with { TargetDeleted = deleted };
+        if (!deleted)
+        {
+            options.NeverReplyToDids = [TestRecords.AuthorDid];
+        }
+
+        FakeClient client = new(Success(action), Success(action));
+        IssueLabelActionHandler handler = new(
+            options,
+            new FakeFactory(client),
+            NullLogger<IssueLabelActionHandler>.Instance);
+
+        await Assert.ThrowsAsync<RemoteFailureException>(() =>
+            handler.ReconcileAsync(action, new FakeRemote(), CancellationToken.None));
+
+        Assert.Equal(0, client.Issuances);
+    }
+
     /// <summary>Uses the unchanged saved operation when the legacy receipt cannot confirm the exact post version.</summary>
     [Fact]
     public async Task LegacyPostReceiptRequiresResubmittingSavedIntent()
@@ -331,6 +417,29 @@ public sealed class IssueLabelActionHandlerTests
         new MaddyReplyPolicy(options, NullLogger<MaddyReplyPolicy>.Instance)
             .Evaluate(TestRecords.Event(), TestRecords.Start)
             .Single(action => action.ActionKind == "issue-label" && action.ActionKey == actionKey);
+
+    /// <summary>Creates an uncertain account label using the identifier saved before account IDs included the CID.</summary>
+    /// <param name="options">The bot settings that own the label action.</param>
+    /// <returns>The persisted legacy intent.</returns>
+    private static BotAction LegacyAccountAction(BotOptions options)
+    {
+        BotAction action = LabelAction(options, "account");
+        LabelActionPayload payload = JsonSerializer.Deserialize(
+            action.RecordJson,
+            MaddyBotJsonContext.Default.LabelActionPayload)!;
+
+        return action with
+        {
+            Status = "uncertain",
+            RecordJson = JsonSerializer.Serialize(
+                payload with
+                {
+                    OperationId = LabelActions.CreateOperationId(action.SourceUri, action.ActionKey, payload.LabelValue),
+                    SourceCid = null
+                },
+                MaddyBotJsonContext.Default.LabelActionPayload)
+        };
+    }
 
     /// <summary>Creates an uncertain post label using the identifier saved before post IDs included the CID.</summary>
     /// <param name="options">The bot settings that own the label action.</param>

@@ -24,6 +24,7 @@ namespace MaddyBot;
 /// <param name="AccountDid">The account DID for an account target.</param>
 /// <param name="RecordUri">The post URI for a record target.</param>
 /// <param name="RecordCid">The exact post version for a record target.</param>
+/// <param name="SourceCid">The source post version that caused an account label.</param>
 internal sealed record LabelActionPayload(
     int Version,
     string OperationId,
@@ -34,7 +35,8 @@ internal sealed record LabelActionPayload(
     LabelActionTargetKind TargetKind,
     string? AccountDid,
     string? RecordUri,
-    string? RecordCid);
+    string? RecordCid,
+    string? SourceCid = null);
 
 /// <summary>Identifies whether a saved label targets an account or a post version.</summary>
 internal enum LabelActionTargetKind
@@ -79,7 +81,7 @@ internal static class LabelActions
             actionKey: "account",
             new LabelActionPayload(
                 PayloadVersion,
-                CreateOperationId(source.Uri, "account", options.LabelValue),
+                CreateOperationId(source.Uri, "account", options.LabelValue, source.Cid),
                 issuerDid,
                 options.Service,
                 options.LabelValue,
@@ -87,7 +89,8 @@ internal static class LabelActions
                 LabelActionTargetKind.Account,
                 authorDid,
                 null,
-                null));
+                null,
+                source.Cid.ToString()));
 
     /// <summary>Builds a durable CID-pinned post-label action for a matched source post.</summary>
     /// <param name="source">The post URI and exact CID that caused the decision.</param>
@@ -122,18 +125,18 @@ internal static class LabelActions
     /// <param name="sourceUri">The source post URI.</param>
     /// <param name="targetKey">The stable action key for the target kind.</param>
     /// <param name="labelValue">The configured label value.</param>
-    /// <param name="recordCid">The exact post version for a new record operation, or <see langword="null"/> for a legacy or account operation.</param>
+    /// <param name="sourceCid">The exact source post version for a new operation, or <see langword="null"/> for a legacy operation.</param>
     /// <returns>A bounded ASCII operation identifier.</returns>
     internal static string CreateOperationId(
         AtUri sourceUri,
         string targetKey,
         string labelValue,
-        Cid? recordCid = null)
+        Cid? sourceCid = null)
     {
         string identity = $"{sourceUri}\n{targetKey}\n{labelValue}";
-        if (recordCid is not null)
+        if (sourceCid is not null)
         {
-            identity += $"\n{recordCid}";
+            identity += $"\n{sourceCid}";
         }
 
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(identity));
