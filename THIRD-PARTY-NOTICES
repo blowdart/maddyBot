@@ -107,7 +107,7 @@ idunno SDK and SSRF libraries:
   All rights reserved.
   https://github.com/blowdart/idunno.Bluesky
   SDK dependency and bundled-source notices:
-  https://github.com/blowdart/idunno.Bluesky/blob/7e4fdbb68c839eb981431431fc668aa937b00750/THIRD-PARTY-NOTICES.txt
+  https://github.com/blowdart/idunno.Bluesky/blob/0c69af0743849e7c5f50f505a87ebc9bdc0f9955/THIRD-PARTY-NOTICES.txt
   https://github.com/blowdart/idunnoSecuritySsrf
   MIT License (below).
   The copied/adapted Copilot instruction files, .editorconfig and SSH signing

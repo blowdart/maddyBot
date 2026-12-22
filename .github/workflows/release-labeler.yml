@@ -107,16 +107,31 @@ jobs:
         run: |
           set -euo pipefail
           network="labeler-smoke-$GITHUB_RUN_ID"
+          umask 077
+          scratch=$(mktemp -d)
           cleanup() {
             docker rm -f labeler-smoke-host labeler-smoke-db > /dev/null 2>&1 || true
             docker network rm "$network" > /dev/null 2>&1 || true
+            rm -rf "$scratch"
           }
           trap cleanup EXIT
-          umask 077
-          # Throwaway credentials and key for this test only; nothing here is a production secret.
+          # Throwaway credentials and keys for this test only; nothing here is a production secret.
           password=$(openssl rand -hex 16)
           key=$(openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt | base64 -w0)
           did="did:plc:abcdefghijklmnopqrstuvwx"
+          # Xenon requires a dedicated RSA PKCS#12 certificate to encrypt its Data Protection key ring.
+          # The host reads these from the environment, so they never appear on the docker command line.
+          certificate_password=$(openssl rand -hex 16)
+          echo "::add-mask::$certificate_password"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=labeler-smoke-data-protection" \
+            -keyout "$scratch/key.pem" -out "$scratch/certificate.pem" 2> /dev/null
+          openssl pkcs12 -export -inkey "$scratch/key.pem" -in "$scratch/certificate.pem" \
+            -passout "pass:$certificate_password" -out "$scratch/certificate.pfx"
+          certificate=$(base64 -w0 "$scratch/certificate.pfx")
+          echo "::add-mask::$certificate"
+          rm -f "$scratch/key.pem" "$scratch/certificate.pem" "$scratch/certificate.pfx"
+          export Labeler__DataProtection__Certificate="$certificate"
+          export Labeler__DataProtection__CertificatePassword="$certificate_password"
           docker network create "$network" > /dev/null
           docker run -d --name labeler-smoke-db --network "$network" \
             -e POSTGRES_PASSWORD="$password" -e POSTGRES_DB=labeler postgres:18 > /dev/null
@@ -136,6 +151,8 @@ jobs:
             -e Labeler__DeclaredLabels=not-dotnet-aspire \
             -e LabelerModeration__Enabled=true \
             -e LabelerUI__Enabled=true \
+            -e Labeler__DataProtection__Certificate \
+            -e Labeler__DataProtection__CertificatePassword \
             "$IMAGE" > /dev/null
           ready=false
           for _ in $(seq 1 60); do

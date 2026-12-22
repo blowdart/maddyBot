@@ -135,6 +135,26 @@ identity for service authentication. A host with any other DID
 rejects every issuance and receipt request, and queued labels keep retrying.
 Keep the bot labels disabled until the host, signing identity, policy, and
 public endpoints have been verified.
+
+Before enabling labels, check issuance end to end with a read-only call:
+
+1. In Xenon, give the bot's DID the **Moderator** team role. Viewer can read the
+   policy but can't issue or negate labels, so every queued label would be refused.
+2. Publish the moderation policy containing `not-dotnet-aspire` (see below).
+3. Run the upstream
+   [`Samples.LabelerAgent`](https://github.com/blowdart/idunno.Bluesky/tree/version/v10.0.0/samples/Samples.LabelerAgent)
+   `list` command against the public origin, signed in as the bot account
+   (`--labeler-host https://<labeler origin> --username <bot handle>`). Supply
+   the bot's app password through the `_BlueskyPassword` environment variable
+   from your secret store, not on the command line or in shell history. This
+   authenticated `GET /xrpc/dev.idunno.labeler.issuance.getAvailableLabels`
+   call doesn't change anything. It must succeed and list `not-dotnet-aspire`.
+   An `HTTPS is required.` refusal means the host isn't seeing the proxy's HTTPS
+   scheme; see [Labeler host configuration](#labeler-host-configuration).
+
+A successful `list` proves service authentication, the issuance audience,
+proxy configuration and the policy. It only needs inspection permission,
+so confirm the Moderator role separately.
 Then set `Bot__Labeler__Service` to the root HTTPS origin and
 `Bot__Labeler__LabelValue` to `not-dotnet-aspire`. Author and post labels are
 enabled by default when the section is present; set
@@ -786,8 +806,9 @@ deploys it to its own App Platform app. It is manual and runs only from `main`:
    signature must come from upstream `publish-labeler-images.yml` at `signer_ref`
    (`refs/heads/version/vX.Y.Z` for prereleases, `refs/tags/vX.Y.Z` for releases).
 2. Builds `src\MaddyBot.Labeler.Pages\Dockerfile` on that verified digest.
-3. Starts the image against a throwaway PostgreSQL with a throwaway key, and fails
-   unless both operator pages are served and `/Xenon` still requires sign-in.
+3. Starts the image against a throwaway PostgreSQL with a throwaway signing key
+   and a throwaway Data Protection certificate, and fails unless both operator
+   pages are served and `/Xenon` still requires sign-in.
 4. Pushes it to `idunno-registry/maddybot-labeler` and records its digest.
 5. When `deploy` is selected, runs `scripts/deploy_labeler_digitalocean.py` to
    select that digest in the labeler web service.
@@ -817,6 +838,66 @@ database cluster is attached to the app (as a production database) in a US
 datacenter. DigitalOcean doesn't publish where managed-database backups are
 stored, so the page doesn't claim a backup location. Update the page before moving
 the app or database to another country.
+
+#### Labeler host configuration
+
+Host settings live in the labeler app's environment, not in this repository; the
+release workflow only changes the selected image. Read the upstream
+[deployment guide](https://github.com/blowdart/idunno.Bluesky/blob/0c69af0743849e7c5f50f505a87ebc9bdc0f9955/docs/docs/labeler/deployment.md)
+for the version you deploy, and set any newly required settings **before**
+selecting a new image. A host that fails startup validation won't become ready.
+
+**Data Protection certificate.** From upstream commit `0c69af0743`, a host with
+Xenon enabled (`LabelerUI__Enabled=true`) refuses to start without a certificate
+for encrypting its sign-in key ring (Data Protection is ASP.NET Core's
+encryption for cookies and stored sign-in state):
+
+| Setting | Value |
+|---|---|
+| `Labeler__DataProtection__Certificate` | Base64-encoded PKCS#12 (`.pfx`) bundle containing a dedicated RSA certificate and its private key |
+| `Labeler__DataProtection__CertificatePassword` | The bundle's password, if it has one |
+
+Store both as encrypted App Platform secrets. Never put them in the image, the
+database or source control. Use a certificate created only for this purpose, not
+the database CA certificate or a label-signing key. Keep a protected copy: the
+host needs the private key to decrypt the key ring it has already stored.
+To rotate it, follow the upstream two-step `PreviousCertificates` procedure.
+
+**One-time sign-out on upgrade.** The first start on the new image deletes any
+unencrypted Data Protection keys left by earlier versions, together with the
+stored identities, login state and refresh locks that depended on them. It logs
+a warning with the number of keys removed. Everyone, including administrators,
+must sign in to Xenon again. Labels, the policy, signing keys and team membership
+are unaffected. The cleanup doesn't remove copies in older database backups or
+write-ahead logs. Expire those under your normal retention policy, and revoke
+the affected Bluesky OAuth grants if you think the old data may have been exposed.
+
+**Forwarded headers behind App Platform.** App Platform terminates HTTPS, and
+requests reach the container from its `100.127.0.0/16` network. This deployment
+has been observed receiving different numbers of `X-Forwarded-For` and
+`X-Forwarded-Proto` values. The host requires equal counts
+by default, so it ignores the forwarded scheme, sees plain HTTP, and refuses
+issuance with `HTTPS is required.`. Lowering `ForwardLimit` doesn't help; the
+count check happens first. After confirming that requests reach the container
+only through that network, set:
+
+```text
+Labeler__TrustedNetworks__0=100.127.0.0/16
+Labeler__ForwardLimit=1
+Labeler__RequireForwardedHeaderSymmetry=false
+```
+
+Keep `ForwardLimit=1`, and use this override only for the verified trusted
+network. Without a trusted proxy or network the host refuses to start with it.
+With the override, the host logs one startup warning that forwarded-header
+symmetry is disabled; that warning is expected. The recorded client address is
+then the next hop in front of App Platform (with Cloudflare in front, a
+Cloudflare edge address), not the visitor's own address. Clients sharing that
+address share admission limits, and audit records are correspondingly coarse.
+Getting the real client address would need `ForwardLimit=2` and trusting
+Cloudflare's published, shared and changing address ranges; the upstream guide
+explains that tradeoff. Signed in as a team member, browse to
+`/Xenon/ForwardedHeaders` to compare the received and applied values.
 
 Production configuration uses environment variables:
 `Bot__AppPassword`, `Bot__ArchiveApiKey`, `Bot__CredentialEncryptionKey`,
