@@ -130,8 +130,8 @@ reply helper and include the new action in the returned collection.
 
 Labeling requires a separately deployed and configured labeler host and an
 active issuance policy for the bot's DID. The bot account is the labeler, so the
-host's labeler DID must be `Bot:Did`. The bot and backfill both use `Bot:Did` as
-the labeler identity for service authentication. A host with any other DID
+host's labeler DID must be `Bot:Did`. The bot uses `Bot:Did` as the labeler
+identity for service authentication. A host with any other DID
 rejects every issuance and receipt request, and queued labels keep retrying.
 Keep the bot labels disabled until the host, signing identity, policy, and
 public endpoints have been verified.
@@ -176,24 +176,6 @@ also allow labeling profile records.
 The operator Terms and Privacy pages deliberately don't name individual labels
 or quote their text. They point to the published policy instead, so adding,
 renaming or rewording a label in Xenon doesn't require a new labeler image.
-
-To preview account backfill candidates, configure `Bot:NaughtyStepListUri`,
-`Bot:Handle`, `Bot:Did`, and `Bot:Labeler`, then run:
-
-```powershell
-.\scripts\backfill-labels.ps1
-```
-
-The script opens a masked, paste-enabled Windows dialog and pipes the app
-password directly to the local process. It builds under
-`artifacts\label-backfill`, separate from the running bot's normal build
-outputs. No archive key, stored app password, or credential-encryption key is
-required. The default is a dry run and prints
-eligible DIDs only. Add `-Apply` to issue the labels. Backfill reads the
-configured list, skips the bot and `NeverReplyToDids`, and does not open or
-modify the production bot database, checkpoint, or lease. It uses stable
-operation IDs per account and label value, and paced retries, so rerunning
-after interruption is safe.
 
 For a standalone multi-action policy, see the
 [SDK example](https://github.com/blowdart/idunno.Bluesky/tree/version/v8.0.0/samples/Samples.BotSdk).

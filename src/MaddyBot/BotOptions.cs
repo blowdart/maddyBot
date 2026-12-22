@@ -59,35 +59,6 @@ internal sealed class BotOptions : idunno.Bluesky.BotSdk.BotOptions
         }
     }
 
-    /// <summary>Validates the local backfill settings without requiring replay, reply, or stored credential settings.</summary>
-    /// <returns>The owned source list URI and the settings for the labeler that will receive the backfill.</returns>
-    /// <exception cref="InvalidOperationException">The bot identity, source list, exclusions, or label settings are missing or invalid.</exception>
-    internal (AtUri ListUri, BotLabelerOptions Labeler) ValidateBackfill()
-    {
-        if (!idunno.AtProto.Did.TryParse(Did, out _))
-        {
-            throw new InvalidOperationException("Bot:Did must be the bot account's DID.");
-        }
-
-        if (!idunno.AtProto.Handle.TryParse(Handle, out _))
-        {
-            throw new InvalidOperationException("Bot:Handle must be a valid Bluesky handle.");
-        }
-
-        AtUri listUri = ValidateListAndExclusions()
-            ?? throw new InvalidOperationException("Bot:NaughtyStepListUri must identify the account source list for label backfill.");
-        BotLabelerOptions labeler = Labeler
-            ?? throw new InvalidOperationException("Bot:Labeler must be configured for label backfill.");
-        labeler.Validate();
-
-        if (!labeler.LabelAuthors)
-        {
-            throw new InvalidOperationException("Bot:Labeler:LabelAuthors must be enabled for account label backfill.");
-        }
-
-        return (listUri, labeler);
-    }
-
     /// <summary>Validates the account exclusions and any configured bot-owned curation list.</summary>
     /// <returns>The parsed list URI, or <see langword="null"/> when no list is configured.</returns>
     /// <exception cref="InvalidOperationException">The list is not owned by the bot or an exclusion is not a valid DID.</exception>

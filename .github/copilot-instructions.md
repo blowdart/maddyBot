@@ -97,9 +97,6 @@ that selects the active process during overlapping deployments.
 * `ExcludingReplyActionHandler` wraps the public packaged reply handler to keep
   sample-specific queued author exclusions. Replace, rather than duplicate, the
   built-in reply registration. Always reconcile uncertain writes before rejection.
-* The local label backfill is a separate, dry-run-by-default CLI path. It reads
-  the configured list through a temporary session and must never access the bot
-  database, checkpoint, or lease.
 * `src\MaddyBot.Labeler.Pages` only replaces Xenon's `/Xenon/Terms` and
   `/Xenon/Privacy` pages in the verified upstream labeler image. Keep it to
   operator notices; do not add host wiring, services or other page overrides.

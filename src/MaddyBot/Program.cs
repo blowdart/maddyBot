@@ -33,20 +33,10 @@ Option<bool> doctorOption = new("--doctor")
 {
     Description = "Validate configuration and database connectivity without initializing storage or starting workers."
 };
-Option<bool> backfillLabelsOption = new("--backfill-labels")
-{
-    Description = "Read the configured naughty-step list and preview or apply account labels without opening the bot database."
-};
-Option<bool> applyLabelBackfillOption = new("--apply-label-backfill")
-{
-    Description = "Apply account labels instead of the default dry run; requires --backfill-labels."
-};
 RootCommand command = new("Bluesky Watcher, Reply Guy, and optional labeler client")
 {
     lookbackOption,
-    doctorOption,
-    backfillLabelsOption,
-    applyLabelBackfillOption
+    doctorOption
 };
 command.TreatUnmatchedTokensAsErrors = false;
 
@@ -84,57 +74,6 @@ WebApplicationBuilder builder = WebApplication.CreateBuilder([.. parsed.Unmatche
 BotOptions options = builder.Configuration.GetRequiredSection("Bot").Get<BotOptions>()
     ?? throw new InvalidOperationException("The Bot configuration section is required.");
 
-if (parsed.GetValue(applyLabelBackfillOption) && !parsed.GetValue(backfillLabelsOption))
-{
-    Console.Error.WriteLine("--apply-label-backfill requires --backfill-labels.");
-    Environment.ExitCode = 2;
-
-    return;
-}
-
-if (parsed.GetValue(backfillLabelsOption))
-{
-    if (!Console.IsInputRedirected)
-    {
-        Console.Error.WriteLine("Run scripts\\backfill-labels.ps1 to enter the app password in its paste-enabled dialog.");
-        Environment.ExitCode = 2;
-
-        return;
-    }
-
-    string password = await Console.In.ReadLineAsync()
-        ?? throw new InvalidOperationException("The backfill password was not supplied through the secure input pipe.");
-    using CancellationTokenSource cancellation = new();
-    ConsoleCancelEventHandler cancelHandler = HandleBackfillCancel;
-    Console.CancelKeyPress += cancelHandler;
-
-    void HandleBackfillCancel(object? sender, ConsoleCancelEventArgs eventArgs)
-    {
-        eventArgs.Cancel = true;
-        cancellation.Cancel();
-    }
-
-    try
-    {
-        using ILoggerFactory loggerFactory = LoggerFactory.Create(logging =>
-            BotHosting.ConfigureConsoleLogging(logging));
-        await LabelBackfill.RunAsync(
-            options,
-            password,
-            parsed.GetValue(applyLabelBackfillOption),
-            loggerFactory.CreateLogger("MaddyBot.LabelBackfill"),
-            cancellation.Token);
-    }
-    finally
-    {
-        Console.CancelKeyPress -= cancelHandler;
-        password = string.Empty;
-    }
-
-    return;
-}
-
-// Backfill uses its own settings and never starts the durable runtime or opens its database.
 options.Validate();
 
 string connectionString = PostgreSqlBotStorageExtensions.CreateConnectionString(
