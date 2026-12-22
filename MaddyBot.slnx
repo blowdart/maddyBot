@@ -38,7 +38,6 @@
     <Project Path="tests\MaddyBot.Tests\MaddyBot.Tests.csproj" />
   </Folder>
   <Folder Name="/scripts/">
-    <File Path="scripts\backfill-labels.ps1" />
     <File Path="scripts\create-mysql.ps1" />
     <File Path="scripts\create-postgresql.ps1" />
     <File Path="scripts\deploy_digitalocean.py" />
