@@ -76,15 +76,48 @@ public sealed class IssueLabelActionHandlerTests
         Assert.Equal(0, remote.TargetReads);
     }
 
-    /// <summary>Retries even protocol refusals that identify invalid or conflicting label intents.</summary>
+    /// <summary>Completes confirmed permanent issuance refusals as not sent.</summary>
+    /// <param name="statusCode">The HTTP status returned by the host.</param>
+    /// <param name="error">The protocol error returned by the host.</param>
     [Theory]
-    [InlineData("InvalidRequest")]
-    [InlineData("IdempotencyConflict")]
-    public async Task RetriesInvalidOrConflictingHostRefusal(string error)
+    [InlineData(HttpStatusCode.BadRequest, "TargetNotFound")]
+    [InlineData(HttpStatusCode.BadRequest, "CidMismatch")]
+    [InlineData(HttpStatusCode.BadRequest, "TargetAccountDeleted")]
+    [InlineData(HttpStatusCode.BadRequest, "TargetAccountUnavailable")]
+    public async Task CompletesPermanentIssuanceRefusalAsNotSent(HttpStatusCode statusCode, string error)
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction action = LabelAction(options, "post");
+        FakeClient client = new(Failure(statusCode, error));
+        IssueLabelActionHandler handler = new(
+            options,
+            new FakeFactory(client),
+            NullLogger<IssueLabelActionHandler>.Instance);
+
+        BotActionResult result = await handler.ExecuteAsync(action, new FakeRemote(), CancellationToken.None);
+
+        Assert.False(result.Succeeded);
+        Assert.Null(result.RemoteReference);
+        Assert.Contains(error, result.Reason);
+    }
+
+    /// <summary>Retries transient and unclassified issuance refusals.</summary>
+    /// <param name="statusCode">The HTTP status returned by the host.</param>
+    /// <param name="error">The protocol error returned by the host.</param>
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, "TargetResolutionFailed")]
+    [InlineData(HttpStatusCode.BadRequest, "InvalidRequest")]
+    [InlineData(HttpStatusCode.Forbidden, "Forbidden")]
+    [InlineData(HttpStatusCode.BadRequest, "SomeFutureError")]
+    [InlineData(HttpStatusCode.Conflict, "IdempotencyConflict")]
+    [InlineData(HttpStatusCode.TooManyRequests, "RateLimitExceeded")]
+    [InlineData(HttpStatusCode.TooManyRequests, "Forbidden")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "TargetNotFound")]
+    public async Task RetriesTransientOrUnclassifiedIssuanceRefusal(HttpStatusCode statusCode, string error)
     {
         BotOptions options = OptionsWithLabeler();
         BotAction action = LabelAction(options, "account");
-        FakeClient client = new(Failure(HttpStatusCode.BadRequest, error));
+        FakeClient client = new(Failure(statusCode, error));
         IssueLabelActionHandler handler = new(
             options,
             new FakeFactory(client),
@@ -94,6 +127,29 @@ public sealed class IssueLabelActionHandlerTests
             handler.ExecuteAsync(action, new FakeRemote(), CancellationToken.None));
 
         Assert.Equal(1, client.Issuances);
+    }
+
+    /// <summary>Keeps an operation uncertain when a refusal prevents reading its receipt.</summary>
+    /// <param name="statusCode">The HTTP status returned by the receipt lookup.</param>
+    /// <param name="error">The protocol error returned by the receipt lookup.</param>
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, "TargetNotFound")]
+    [InlineData(HttpStatusCode.BadRequest, "TargetAccountDeleted")]
+    [InlineData(HttpStatusCode.BadRequest, "TargetAccountUnavailable")]
+    public async Task ReceiptRefusalDoesNotCompleteUncertainLabel(HttpStatusCode statusCode, string error)
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction action = LabelAction(options, "post") with { Status = "uncertain" };
+        FakeClient client = new(Success(action), Failure(statusCode, error));
+        IssueLabelActionHandler handler = new(
+            options,
+            new FakeFactory(client),
+            NullLogger<IssueLabelActionHandler>.Instance);
+
+        await Assert.ThrowsAsync<RemoteFailureException>(() =>
+            handler.ReconcileAsync(action, new FakeRemote(), CancellationToken.None));
+
+        Assert.Equal(0, client.Issuances);
     }
 
     /// <summary>Recognizes a previously accepted label before retrying an uncertain action.</summary>

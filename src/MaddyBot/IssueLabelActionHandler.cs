@@ -134,6 +134,21 @@ internal sealed class IssueLabelActionHandler(
     ILabelerClientFactory clients,
     ILogger<IssueLabelActionHandler> logger) : IBotActionHandler
 {
+    // Target refusals that cannot succeed if the unchanged saved intent is retried.
+    // TargetResolutionFailed is deliberately absent: hosts also use it for temporary
+    // DID, PLC or PDS failures. Request and access refusals such as InvalidRequest
+    // and Forbidden also keep retrying, because an operator can often fix them.
+    // TargetAccountUnavailable covers deactivated, suspended or taken-down accounts;
+    // the sample closes those rather than waiting indefinitely. Add new terminal host
+    // codes here.
+    private static readonly HashSet<string> s_permanentIssuanceErrors = new(StringComparer.Ordinal)
+    {
+        "TargetNotFound",
+        "CidMismatch",
+        "TargetAccountDeleted",
+        "TargetAccountUnavailable",
+    };
+
     /// <inheritdoc/>
     public string Kind => "issue-label";
 
@@ -255,6 +270,22 @@ internal sealed class IssueLabelActionHandler(
             string.Equals(receipt.OperationId, payload.OperationId, StringComparison.Ordinal))
         {
             return ToResult(receipt);
+        }
+
+        if (!result.Succeeded &&
+            (int)result.StatusCode is >= 400 and < 500 &&
+            result.StatusCode != HttpStatusCode.TooManyRequests &&
+            result.Error is not null &&
+            s_permanentIssuanceErrors.Contains(result.Error))
+        {
+            logger.LogError(
+                "Labeler refused action {ActionKey} for {SourceUri}: HTTP {StatusCode} ({Error}); the saved action will not be retried.",
+                action.ActionKey,
+                action.SourceUri,
+                (int)result.StatusCode,
+                result.Error);
+
+            return new(false, null, $"Labeler refused issuance: HTTP {(int)result.StatusCode} ({result.Error}).");
         }
 
         return ThrowRetryableRefusal(action, result.StatusCode, result.Error);
