@@ -132,7 +132,7 @@ Labeling requires a separately deployed and configured labeler host and an
 active issuance policy for the bot's DID. The bot account is the labeler, so the
 host's labeler DID must be `Bot:Did`. The bot uses `Bot:Did` as the labeler
 identity for service authentication. A host with any other DID
-rejects every issuance and receipt request, and queued labels keep retrying.
+rejects every issuance and receipt request, so queued labels cannot be delivered.
 Keep the bot labels disabled until the host, signing identity, policy, and
 public endpoints have been verified.
 
@@ -170,9 +170,18 @@ the source post CID, so a recreated post at a reused record URI cannot be
 confirmed by an old receipt.
 The host recognizes an already-active matching label as a no-op. Labeling is
 independent of reply restrictions, but authors in
-`Bot:NeverReplyToDids` are excluded from both actions. A refusal is logged and
-retries the saved action with the runtime's durable backoff; a retry uses the
-same operation identifier and payload. The labeler agent makes a service-auth
+`Bot:NeverReplyToDids` are excluded from both actions. These issuance refusals
+are logged and recorded as `not-sent`: `TargetNotFound` (including posts deleted
+without a replayed delete event), `CidMismatch` (the post exists at a different
+version), `TargetAccountDeleted`, `TargetAccountUnavailable` (a post label
+whose author is deactivated, suspended or taken down; it isn't reissued if the
+account is restored). Account labels don't check account status, so they can
+still apply to an inactive account. `InvalidRequest` and `Forbidden` keep
+retrying, because an operator can often fix them; `Forbidden` usually means the
+bot's labeler access changed (for example, it lost its Xenon Moderator role).
+`TargetResolutionFailed`, transport failures, rate limits, and unrecognized
+refusals also use the runtime's durable backoff with the same operation
+identifier and payload. The labeler agent makes a service-auth
 request and an issuance request per label, so labeling both targets adds
 requests to the account's existing rate budget.
 
@@ -492,7 +501,7 @@ Here are the rules the sample and SDK use to do that.
 | Malformed data | **Explicitly authorized data loss:** persist an audit entry, log a warning, and skip malformed individual archive records, malformed blocks, and invalid post records. The reply policy reports missing posts, JSON decoding errors, and SDK constructor argument-validation failures as `MalformedEventException`; configuration and programming errors must not use this skip signal. Valid records in an undecodable block can also be lost. Unsafe framing, truncated transport, and other non-skippable SDK errors are not blindly skipped. |
 | Generation mismatch | Re-enumerate from the latest durable checkpoint with the unchanged request, at most five times per process, with cancellable 30-second waits. Other invalid-data errors are not treated as compaction races. |
 | Deleted/restricted targets | Observe source deletes in the reader; reconcile uncertain sends first, then record `not-sent` for deleted targets or server-confirmed reply restrictions. AppView absence alone is retried because indexing can lag. Known target-rejection errors are recorded as terminal outcomes. |
-| Unknown remote outcome | Retain `uncertain` work and use its kind's reconciliation handler before retrying. Replies, likes, and reposts use fixed keys; list membership uses a fixed list/author key. Bookmarks use exhaustive service scans, not a caller-selected remote key. Never generate replacement identities on retry. |
+| Unknown remote outcome | Retain `uncertain` work and use its kind's reconciliation handler before retrying. Replies, likes, and reposts use fixed keys; list membership uses a fixed list/author key. Bookmarks use exhaustive service scans, not a caller-selected remote key. Labels check the durable receipt; a refused lookup does not prove the label was not issued. Never generate replacement identities on retry. |
 
 Replies point back to the source post's URI/CID as their parent. For a reply
 within a thread, they keep the source's `Reply.Root`; for a top-level post, the
