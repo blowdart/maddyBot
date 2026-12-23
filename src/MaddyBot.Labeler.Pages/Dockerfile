@@ -1,3 +1,6 @@
+# check=skip=InvalidDefaultArgInFrom
+
+# LABELER_IMAGE has no default: the release workflow must pass the verified upstream digest.
 # Adds MaddyBot's operator Terms and Privacy pages to the verified stock labeler host.
 # Build from the repository root, passing the verified upstream image by digest:
 #   docker build --platform linux/amd64 --file src/MaddyBot.Labeler.Pages/Dockerfile \
