@@ -63,8 +63,11 @@ that selects the active process during overlapping deployments.
   add moderation, mute, block, subscription, or list-creation behavior.
 * Label actions must save the full intent and stable operation ID before sending,
   pin post targets to their source CID, reconcile uncertain receipts before retry,
-  and preserve `NeverReplyToDids` exclusions. Host refusals are logged and retried;
-  never infer success from a missing response.
+  and preserve `NeverReplyToDids` exclusions. Log permanent issuance refusals
+  (`TargetNotFound`, `CidMismatch`, `TargetAccountDeleted`,
+  `TargetAccountUnavailable`) and record them as not sent.
+  Retry `InvalidRequest`, `Forbidden`, transient or unrecognized refusals, and failed receipt
+  checks; never infer the write outcome from a refused receipt lookup.
 * Preserve the existing normal-create, self/excluded-DID, backfill, deletion and
   reply-restriction policies. Malformed-data skipping is explicitly permitted and
   audited as data loss; do not broaden it silently.
