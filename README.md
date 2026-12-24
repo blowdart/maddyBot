@@ -168,7 +168,12 @@ labeler's 4,096-byte reason limit. The post label applies to that precise record
 version, not later edits. Both account and post operation identifiers include
 the source post CID, so a recreated post at a reused record URI cannot be
 confirmed by an old receipt.
-The host recognizes an already-active matching label as a no-op. Labeling is
+Before issuing an account label, MaddyBot checks the configured labeler's public
+label endpoint. It records the action as `not-sent` if that label is already
+active on the account and retries if it cannot complete the lookup. It still
+checks the operation receipt first after an uncertain write. Post labels do not
+use this lookup. The host can still recognize a matching label as a no-op if
+another operation applies it between the check and issuance. Labeling is
 independent of reply restrictions, but authors in
 `Bot:NeverReplyToDids` are excluded from both actions. These issuance refusals
 are logged and recorded as `not-sent`: `TargetNotFound` (including posts deleted
@@ -181,9 +186,9 @@ retrying, because an operator can often fix them; `Forbidden` usually means the
 bot's labeler access changed (for example, it lost its Xenon Moderator role).
 `TargetResolutionFailed`, transport failures, rate limits, and unrecognized
 refusals also use the runtime's durable backoff with the same operation
-identifier and payload. The labeler agent makes a service-auth
-request and an issuance request per label, so labeling both targets adds
-requests to the account's existing rate budget.
+identifier and payload. The labeler agent makes a service-auth request and an
+issuance request per label it sends, in addition to the public lookups for
+account labels.
 
 The label definition is created in the labeler's moderation policy (in Xenon,
 **Policy**), not in MaddyBot configuration. The policy owns the label's display
@@ -755,7 +760,7 @@ Manage deployment configuration in your hosting provider's live app spec and
 database settings. Creating resources may incur charges; the repository does
 not provision them automatically.
 
-The GitHub Actions **Release** workflow updates the existing DigitalOcean web
+The GitHub Actions **Release bot** workflow updates the existing DigitalOcean web
 service, not a worker component. In the GitHub `release` environment, set
 `DIGITALOCEAN_SERVICE_NAME` to the exact component name (`maddybot` for this
 deployment). The workflow retains app ID `8c1c1576-3e22-4840-9def-f729526a3ad4`;
@@ -763,7 +768,7 @@ change `APP_ID` in the workflow if deploying to a different app.
 Configure one service instance without autoscaling, HTTP port 8080, and a
 `liveness_health_check` using `/health/live` on that port. The separate
 `health_check` controls readiness and does not replace the restart probe.
-Disable automatic registry-push deployments. Release pins the image digest,
+Disable automatic registry-push deployments. **Release bot** pins the image digest,
 preserves the rest of the live app spec (including routes, secrets, and database
 settings), and waits for that exact deployment to become active.
 

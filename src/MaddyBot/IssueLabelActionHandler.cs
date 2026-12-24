@@ -5,6 +5,7 @@ using System.Net;
 using System.Text.Json;
 
 using idunno.AtProto;
+using idunno.AtProto.Labels;
 using idunno.Bluesky.BotSdk;
 using idunno.Bluesky.Labeler;
 using idunno.Bluesky.Labeler.Agent;
@@ -41,6 +42,16 @@ internal interface ILabelerClientFactory
 /// <summary>Exposes only the remote label operations needed by the durable handler.</summary>
 internal interface ILabelerClient : IDisposable
 {
+    /// <summary>Reads one page of labels published for an account by the configured labeler.</summary>
+    /// <param name="account">The account DID.</param>
+    /// <param name="cursor">The continuation from the previous page, if any.</param>
+    /// <param name="cancellationToken">The operation cancellation token.</param>
+    /// <returns>The protocol result for the label lookup.</returns>
+    Task<AtProtoHttpResult<PagedReadOnlyCollection<Label>>> GetAccountLabelsAsync(
+        Did account,
+        string? cursor,
+        CancellationToken cancellationToken);
+
     /// <summary>Reads a saved operation receipt to reconcile an uncertain write.</summary>
     /// <param name="operationId">The original stable operation identifier.</param>
     /// <param name="cancellationToken">The operation cancellation token.</param>
@@ -84,6 +95,13 @@ internal sealed class LabelerClientFactory : ILabelerClientFactory
     /// <param name="agent">The client that borrows the runtime-owned agent.</param>
     private sealed class LabelerClient(LabelerAgent agent) : ILabelerClient
     {
+        /// <inheritdoc/>
+        public Task<AtProtoHttpResult<PagedReadOnlyCollection<Label>>> GetAccountLabelsAsync(
+            Did account,
+            string? cursor,
+            CancellationToken cancellationToken) =>
+            agent.GetAppliedLabels(account, cursor: cursor, cancellationToken: cancellationToken);
+
         /// <inheritdoc/>
         public async Task<LabelerOperationResult> GetReceiptAsync(
             string operationId,
@@ -177,7 +195,9 @@ internal sealed class IssueLabelActionHandler(
 
         if (!string.Equals(action.Status, "uncertain", StringComparison.Ordinal))
         {
-            return excluded ? new(false, null, "excluded author") : null;
+            return excluded
+                ? new(false, null, "excluded author")
+                : await CheckAccountLabelAsync(action, remote, payload, cancellationToken);
         }
 
         using ILabelerClient client = CreateClient(remote, payload);
@@ -221,10 +241,82 @@ internal sealed class IssueLabelActionHandler(
 
         if (string.Equals(result.Error, "OperationNotFound", StringComparison.Ordinal))
         {
-            return excluded ? new(false, null, "excluded author") : null;
+            return excluded
+                ? new(false, null, "excluded author")
+                : await CheckAccountLabelAsync(action, remote, payload, cancellationToken);
         }
 
         return ThrowRetryableRefusal(action, result.StatusCode, result.Error);
+    }
+
+    /// <summary>Skips issuance when the labeler already publishes the saved account label.</summary>
+    /// <param name="action">The persisted action.</param>
+    /// <param name="remote">The runtime-owned bot transport.</param>
+    /// <param name="payload">The validated label intent.</param>
+    /// <param name="cancellationToken">The operation cancellation token.</param>
+    /// <returns>A not-sent result for an active matching label, or <see langword="null"/> to continue.</returns>
+    private async Task<BotActionResult?> CheckAccountLabelAsync(
+        BotAction action,
+        IBotActionRemote remote,
+        LabelActionPayload payload,
+        CancellationToken cancellationToken)
+    {
+        if (payload.TargetKind != LabelActionTargetKind.Account || action.TargetDeleted)
+        {
+            return null;
+        }
+
+        ValidateIssuer(remote, payload);
+        using ILabelerClient client = CreateClient(remote, payload);
+        Did account = new(payload.AccountDid!);
+        Did issuer = new(payload.IssuerDid);
+        HashSet<string> seenCursors = new(StringComparer.Ordinal);
+        string? cursor = null;
+
+        try
+        {
+            do
+            {
+                AtProtoHttpResult<PagedReadOnlyCollection<Label>> result =
+                    await client.GetAccountLabelsAsync(account, cursor, cancellationToken);
+                if (!result.Succeeded)
+                {
+                    return ThrowRetryableRefusal(action, result.StatusCode, result.AtErrorDetail?.Error);
+                }
+
+                PagedReadOnlyCollection<Label> labels =
+                    result.Result ?? throw new InvalidDataException("The account label lookup returned no page.");
+                // The labeler returns the latest published state for each label, including removals and expiry.
+                if (labels.Any(label =>
+                    label.Source == issuer &&
+                    string.Equals(label.Uri, account.Value, StringComparison.Ordinal) &&
+                    label.Cid is null &&
+                    string.Equals(label.Value, payload.LabelValue, StringComparison.Ordinal) &&
+                    !label.IsNegationLabel &&
+                    (label.ExpiresAt is null || label.ExpiresAt > DateTimeOffset.UtcNow)))
+                {
+                    return new(false, null, "account label already active");
+                }
+
+                cursor = labels.Cursor;
+                if (cursor is not null && !seenCursors.Add(cursor))
+                {
+                    throw new InvalidDataException("The account label lookup repeated a continuation cursor.");
+                }
+            }
+            while (cursor is not null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception) when (IsRemoteFailure(exception))
+        {
+            LogRemoteFailure(action, exception);
+            throw new RemoteFailureException("The account's existing labels could not be checked.", exception);
+        }
+
+        return null;
     }
 
     /// <inheritdoc/>
@@ -239,10 +331,7 @@ internal sealed class IssueLabelActionHandler(
             return new(false, null, "excluded author");
         }
 
-        if (!string.Equals(remote.BotDid.ToString(), payload.IssuerDid, StringComparison.Ordinal))
-        {
-            throw new InvalidDataException("The saved label action issuer does not match the authenticated bot.");
-        }
+        ValidateIssuer(remote, payload);
 
         using ILabelerClient client = CreateClient(remote, payload);
         LabelerOperationResult result;
@@ -400,6 +489,18 @@ internal sealed class IssueLabelActionHandler(
     /// <returns>A disposable wrapper that does not own the bot agent.</returns>
     private ILabelerClient CreateClient(IBotActionRemote remote, LabelActionPayload payload) =>
         clients.Create(remote, new Uri(payload.Service, UriKind.Absolute), new Did(payload.IssuerDid));
+
+    /// <summary>Checks that the bot is using the issuer saved with the label intent.</summary>
+    /// <param name="remote">The authenticated bot transport.</param>
+    /// <param name="payload">The validated label intent.</param>
+    /// <exception cref="InvalidDataException">The authenticated DID does not match the saved issuer.</exception>
+    private static void ValidateIssuer(IBotActionRemote remote, LabelActionPayload payload)
+    {
+        if (!string.Equals(remote.BotDid, payload.IssuerDid, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException("The saved label action issuer does not match the authenticated bot.");
+        }
+    }
 
     /// <summary>Converts a confirmed operation receipt into the SDK's terminal action result.</summary>
     /// <param name="receipt">The confirmed label operation receipt.</param>

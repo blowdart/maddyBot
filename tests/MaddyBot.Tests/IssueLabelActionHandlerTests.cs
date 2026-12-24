@@ -6,6 +6,7 @@ using System.Net;
 using System.Text.Json;
 
 using idunno.AtProto;
+using idunno.AtProto.Labels;
 using idunno.AtProto.Repo;
 using idunno.Bluesky;
 using idunno.Bluesky.BotSdk;
@@ -53,6 +54,86 @@ public sealed class IssueLabelActionHandlerTests
         Assert.Equal(new Did(TestRecords.BotDid), factory.IssuerDid);
     }
 
+    /// <summary>Skips issuance when a later page confirms the issuer's active account label.</summary>
+    [Fact]
+    public async Task SkipsAlreadyLabelledAccountAcrossPages()
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction action = LabelAction(options, "account");
+        FakeClient client = new(Success(action));
+        client.AccountLabelPages.Enqueue(LabelPage("next"));
+        client.AccountLabelPages.Enqueue(LabelPage(null, AccountLabel()));
+        IssueLabelActionHandler handler = new(options, new FakeFactory(client), NullLogger<IssueLabelActionHandler>.Instance);
+
+        BotActionResult? result = await handler.ReconcileAsync(action, new FakeRemote(), CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.False(result.Succeeded);
+        Assert.Equal("account label already active", result.Reason);
+        Assert.Equal([(new Did(TestRecords.AuthorDid), (string?)null), (new Did(TestRecords.AuthorDid), "next")], client.AccountLabelReads);
+        Assert.Equal(0, client.Issuances);
+    }
+
+    /// <summary>Continues to issuance when published labels do not establish an active matching account label.</summary>
+    [Fact]
+    public async Task DoesNotSkipInactiveOrUnrelatedLabels()
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction action = LabelAction(options, "account");
+        FakeClient client = new(Success(action));
+        client.AccountLabelPages.Enqueue(LabelPage(
+            null,
+            AccountLabel() with { IsNegationLabel = true },
+            AccountLabel() with { ExpiresAt = DateTimeOffset.UnixEpoch },
+            AccountLabel() with { Source = new Did(TestRecords.AuthorDid) },
+            AccountLabel() with { Value = "another-label" },
+            AccountLabel() with { Uri = action.SourceUri.ToString() }));
+        IssueLabelActionHandler handler = new(options, new FakeFactory(client), NullLogger<IssueLabelActionHandler>.Instance);
+        FakeRemote remote = new();
+
+        Assert.Null(await handler.ReconcileAsync(action, remote, CancellationToken.None));
+        Assert.True((await handler.ExecuteAsync(action, remote, CancellationToken.None)).Succeeded);
+        Assert.Single(client.AccountLabelReads);
+        Assert.Equal(1, client.Issuances);
+    }
+
+    /// <summary>Retries a failed lookup instead of treating it as an unlabelled account.</summary>
+    [Fact]
+    public async Task RetriesAccountLabelLookupFailureWithoutIssuing()
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction action = LabelAction(options, "account");
+        FakeClient client = new(Success(action));
+        client.AccountLabelPages.Enqueue(LabelPage("next"));
+        client.AccountLabelPages.Enqueue(new(null, HttpStatusCode.ServiceUnavailable, null));
+        IssueLabelActionHandler handler = new(options, new FakeFactory(client), NullLogger<IssueLabelActionHandler>.Instance);
+
+        await Assert.ThrowsAsync<RemoteFailureException>(() =>
+            handler.ReconcileAsync(action, new FakeRemote(), CancellationToken.None));
+
+        Assert.Equal(2, client.AccountLabelReads.Count);
+        Assert.Equal(0, client.Issuances);
+    }
+
+    /// <summary>Checks existing account labels only after confirming that an uncertain write has no receipt.</summary>
+    [Fact]
+    public async Task ChecksAlreadyLabelledAccountAfterMissingReceipt()
+    {
+        BotOptions options = OptionsWithLabeler();
+        BotAction action = LabelAction(options, "account") with { Status = "uncertain" };
+        FakeClient client = new(Success(action), Failure(HttpStatusCode.NotFound, "OperationNotFound"));
+        client.AccountLabelPages.Enqueue(LabelPage(null, AccountLabel()));
+        IssueLabelActionHandler handler = new(options, new FakeFactory(client), NullLogger<IssueLabelActionHandler>.Instance);
+
+        BotActionResult? result = await handler.ReconcileAsync(action, new FakeRemote(), CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.False(result.Succeeded);
+        Assert.Equal("account label already active", result.Reason);
+        Assert.Single(client.AccountLabelReads);
+        Assert.Equal(0, client.Issuances);
+    }
+
     /// <summary>Retries host refusals through the runtime's durable backoff path.</summary>
     [Fact]
     public async Task RetriesHostRefusal()
@@ -66,9 +147,11 @@ public sealed class IssueLabelActionHandlerTests
             new FakeFactory(client),
             NullLogger<IssueLabelActionHandler>.Instance);
 
+        Assert.Null(await handler.ReconcileAsync(action, remote, CancellationToken.None));
         await Assert.ThrowsAsync<RemoteFailureException>(() =>
             handler.ExecuteAsync(action, remote, CancellationToken.None));
 
+        Assert.Empty(client.AccountLabelReads);
         Assert.Equal(1, client.Issuances);
         Assert.Equal(LabelTargetKind.Record, client.Target!.Kind);
         Assert.Equal(action.SourceUri.ToString(), client.Target.RecordUri?.ToString());
@@ -171,6 +254,7 @@ public sealed class IssueLabelActionHandlerTests
 
         Assert.True(result!.Succeeded);
         Assert.Equal("labeler-sequence:42", result.RemoteReference);
+        Assert.Empty(client.AccountLabelReads);
         Assert.Equal(0, client.Issuances);
     }
 
@@ -536,6 +620,18 @@ public sealed class IssueLabelActionHandlerTests
     private static LabelerOperationResult Failure(HttpStatusCode statusCode, string? error = null) =>
         new(false, statusCode, error, null);
 
+    /// <summary>Creates an active label from the configured issuer for the test account.</summary>
+    /// <returns>A published account label.</returns>
+    private static Label AccountLabel() =>
+        new(1, new Did(TestRecords.BotDid), TestRecords.AuthorDid, null, "not-dotnet-aspire", false, TestRecords.Start, null);
+
+    /// <summary>Creates a successful label lookup page.</summary>
+    /// <param name="cursor">The continuation cursor, if any.</param>
+    /// <param name="labels">The labels returned in the page.</param>
+    /// <returns>A successful lookup result.</returns>
+    private static AtProtoHttpResult<PagedReadOnlyCollection<Label>> LabelPage(string? cursor, params Label[] labels) =>
+        new(new PagedReadOnlyCollection<Label>(labels, cursor), HttpStatusCode.OK, null);
+
     /// <summary>Records label requests and returns the predetermined protocol result.</summary>
     private sealed class FakeClient(
         LabelerOperationResult issueResult,
@@ -543,6 +639,12 @@ public sealed class IssueLabelActionHandlerTests
         Exception? issueException = null,
         Exception? receiptException = null) : ILabelerClient
     {
+        /// <summary>Gets the lookup results to return in order.</summary>
+        public Queue<AtProtoHttpResult<PagedReadOnlyCollection<Label>>> AccountLabelPages { get; } = new();
+
+        /// <summary>Gets the account and cursor passed to each label lookup.</summary>
+        public List<(Did Account, string? Cursor)> AccountLabelReads { get; } = [];
+
         /// <summary>Gets the number of issuance requests.</summary>
         public int Issuances { get; private set; }
 
@@ -557,6 +659,20 @@ public sealed class IssueLabelActionHandlerTests
 
         /// <summary>Gets the saved audit reason.</summary>
         public string? Reason { get; private set; }
+
+        /// <inheritdoc/>
+        public Task<AtProtoHttpResult<PagedReadOnlyCollection<Label>>> GetAccountLabelsAsync(
+            Did account,
+            string? cursor,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            AccountLabelReads.Add((account, cursor));
+
+            return Task.FromResult(AccountLabelPages.TryDequeue(out AtProtoHttpResult<PagedReadOnlyCollection<Label>>? page)
+                ? page
+                : LabelPage(null));
+        }
 
         /// <inheritdoc/>
         public Task<LabelerOperationResult> GetReceiptAsync(
