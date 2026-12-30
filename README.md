@@ -138,7 +138,12 @@ public endpoints have been verified.
 
 Before enabling labels, check issuance end to end with a read-only call:
 
-1. In Xenon, give the bot's DID the **Moderator** team role. Viewer can read the
+1. In Xenon, give the bot's DID the **Issuer** team role, on the **Team and
+   membership** page or with
+   `labeler-admin team update <bot DID> --role Issuer --reason "Bot only issues labels"`.
+   Issuer can issue labels and negate labels a bot issued, but can't change a
+   label whose current decision a moderator or administrator made. Moderator
+   also works but grants more than the bot needs. Viewer can read the
    policy but can't issue or negate labels, so every queued label would be refused.
 2. Publish the moderation policy containing `not-dotnet-aspire` (see below).
 3. Run the upstream
@@ -154,7 +159,7 @@ Before enabling labels, check issuance end to end with a read-only call:
 
 A successful `list` proves service authentication, the issuance audience,
 proxy configuration and the policy. It only needs inspection permission,
-so confirm the Moderator role separately.
+so confirm the Issuer role separately.
 Then set `Bot__Labeler__Service` to the root HTTPS origin and
 `Bot__Labeler__LabelValue` to `not-dotnet-aspire`. Author and post labels are
 enabled by default when the section is present; set
@@ -175,10 +180,14 @@ are logged and recorded as `not-sent`: `TargetNotFound` (including posts deleted
 without a replayed delete event), `CidMismatch` (the post exists at a different
 version), `TargetAccountDeleted`, `TargetAccountUnavailable` (a post label
 whose author is deactivated, suspended or taken down; it isn't reissued if the
-account is restored). Account labels don't check account status, so they can
+account is restored), and `ModeratorDecision` (the bot is an Issuer and a
+moderator, administrator, case decision or maintenance made the label's current
+decision; labels issued before the labeler's version 10 upgrade count as
+moderator decisions; only a moderator can change it).
+Account labels don't check account status, so they can
 still apply to an inactive account. `InvalidRequest` and `Forbidden` keep
 retrying, because an operator can often fix them; `Forbidden` usually means the
-bot's labeler access changed (for example, it lost its Xenon Moderator role).
+bot's labeler access changed (for example, it lost its Xenon Issuer role).
 `TargetResolutionFailed`, transport failures, rate limits, and unrecognized
 refusals also use the runtime's durable backoff with the same operation
 identifier and payload. The labeler agent makes a service-auth
@@ -755,72 +764,44 @@ Manage deployment configuration in your hosting provider's live app spec and
 database settings. Creating resources may incur charges; the repository does
 not provision them automatically.
 
-The GitHub Actions **Release** workflow updates the existing DigitalOcean web
-service, not a worker component. In the GitHub `release` environment, set
-`DIGITALOCEAN_SERVICE_NAME` to the exact component name (`maddybot` for this
-deployment). The workflow retains app ID `8c1c1576-3e22-4840-9def-f729526a3ad4`;
-change `APP_ID` in the workflow if deploying to a different app.
 Configure one service instance without autoscaling, HTTP port 8080, and a
-`liveness_health_check` using `/health/live` on that port. The separate
-`health_check` controls readiness and does not replace the restart probe.
-Disable automatic registry-push deployments. Release pins the image digest,
-preserves the rest of the live app spec (including routes, secrets, and database
-settings), and waits for that exact deployment to become active.
-
-The `release` environment secret `DIGITALOCEAN_ACCESS_TOKEN` needs `app:read`,
-`app:update`, `registry:read`, `registry:update`, `database:read`, and `vpc:read`.
-DigitalOcean also requires `regions:read`, `sizes:read`, and `actions:read`
-as supporting scopes for `app:update`.
-Keep any other read scopes needed to return the app's complete configuration.
-DigitalOcean can omit `spec.vpc` when the token lacks `vpc:read`. The update
-submits the **full app spec**: `update_all_source_versions: false` does not make
-it image-only, and omitting VPC configuration can disconnect private networking.
-The script requires an existing VPC object with a nonzero UUID `id`, preserves
-that whole object without inferring a VPC, and refuses to submit an update if
-the VPC is absent/invalid or the live spec changes during its pre-write recheck.
-The recheck narrows a race window; it is not an atomic conditional update and
-cannot prevent a concurrent change between the last read and the write.
-
-The prepared request, update response, polled deployment specs, and final app
-and active deployment specs must retain the fetched VPC unchanged. A pre-write
-rejection sends no update. A verification failure after acceptance means the
-provider has already accepted the update: inspect App Platform before taking
-recovery action. A lost write response leaves acceptance uncertain. The script
-never automatically retries a write or submits a rollback.
-
-Rerunning an old GitHub workflow run uses its original source commit; it will
-**not** acquire this guard. After the fix is merged, any separately authorized
-release must use a new run on a commit containing it, with successful CI for
-that exact commit. Offline tests do not guarantee a safe live deployment.
+liveness probe on `/health/live`. A separate readiness check doesn't replace the
+restart probe. Deploy by image digest rather than a mutable tag, turn off
+automatic deployment on every registry push, and keep a rollback image. When you
+update a live deployment, change only the image: if your provider's API replaces
+the whole deployment configuration, resubmit all of it, including networking,
+secrets and database settings, and never retry an uncertain write without first
+inspecting what the provider actually has. The `.github\workflows` and `scripts`
+folders hold the maintainer's own release automation for one provider; adapt or
+ignore them for yours.
 
 ### Labeler host release
 
 The labeler host is the upstream PostgreSQL labeler image with one addition:
-`src\MaddyBot.Labeler.Pages` replaces Xenon's generic `/Xenon/Terms` and
-`/Xenon/Privacy` pages with MaddyBot's operator notices. Those pages are compiled
-into the upstream UI library, so they can't be edited inside the image. Instead,
-the add-on compiles pages at the same paths. A .NET startup hook
-(`DOTNET_STARTUP_HOOKS`) lets the stock host load it without changing the host's
-dependency list, and an ASP.NET Core hosting startup
-(`ASPNETCORE_HOSTINGSTARTUPASSEMBLIES`) puts its pages ahead of the stock ones.
-The stock host, its configuration and every other page are unchanged. Edit the
-`.cshtml` files in `src\MaddyBot.Labeler.Pages\Areas\Xenon\Pages` to change the
-notices, and recheck both pages after each labeler upgrade.
+`src\MaddyBot.Labeler.Pages` holds MaddyBot's operator notices, which replace
+Xenon's generic `/Xenon/Terms` and `/Xenon/Privacy` pages. They are plain HTML
+fragments: `terms.html` and `privacy.html`. The `Dockerfile` copies them into the
+image and sets `LabelerUI__TermsFile` and `LabelerUI__PrivacyFile` to their paths.
+The host reads the files once at startup and renders them inside its own page
+layout, so the title, footer links, anonymous access and security headers are
+unchanged. A configured file that is missing, unreadable or empty stops startup.
+The fragments are trusted HTML, so only ship files you control, and use ordinary
+links such as `<a href="/Xenon/Privacy">`, because Razor tag helpers aren't
+evaluated. Edit the two `.html` files to change the notices, and recheck both
+pages after each labeler upgrade.
 
-The separate **Release labeler** workflow (`.github/workflows/release-labeler.yml`)
-deploys it to its own App Platform app. It is manual and runs only from `main`:
+A release of this image should:
 
-1. Verifies the GitHub attestation and keyless Cosign signature of
+1. Verify the GitHub attestation and keyless Cosign signature of
    `ghcr.io/blowdart/idunno-bluesky-labeler-postgresql@<image_digest>`. The
-   signature must come from upstream `publish-labeler-images.yml` at `signer_ref`
-   (`refs/heads/version/vX.Y.Z` for prereleases, `refs/tags/vX.Y.Z` for releases).
-2. Builds `src\MaddyBot.Labeler.Pages\Dockerfile` on that verified digest.
-3. Starts the image against a throwaway PostgreSQL with a throwaway signing key
-   and a throwaway Data Protection certificate, and fails unless both operator
+   signature must come from upstream `publish-labeler-images.yml` at the matching
+   ref (`refs/heads/version/vX.Y.Z` for prereleases, `refs/tags/vX.Y.Z` for releases).
+2. Build `src\MaddyBot.Labeler.Pages\Dockerfile` on that verified digest.
+3. Start the image against a throwaway PostgreSQL with a throwaway signing key
+   and a throwaway Data Protection certificate, and fail unless both operator
    pages are served and `/Xenon` still requires sign-in.
-4. Pushes it to `idunno-registry/maddybot-labeler` and records its digest.
-5. When `deploy` is selected, runs `scripts/deploy_labeler_digitalocean.py` to
-   select that digest in the labeler web service.
+4. Push it to your registry and record its digest, then select that digest in
+   the labeler service.
 
 To build the image locally, from the repository root:
 
@@ -828,33 +809,39 @@ To build the image locally, from the repository root:
 docker build --platform linux/amd64 --file src\MaddyBot.Labeler.Pages\Dockerfile --build-arg LABELER_IMAGE=ghcr.io/blowdart/idunno-bluesky-labeler-postgresql@sha256:<verified digest> --tag maddybot-labeler:dev .
 ```
 
-`deploy` is off by default, so a run only builds and pushes the image; use that
-first run to create the labeler app from it. Configure the host's labeler
-identity as the bot account's DID (`Bot:Did`); the bot doesn't support a labeler
-with a separate DID. Then set `DIGITALOCEAN_LABELER_APP_ID` and
-`DIGITALOCEAN_LABELER_SERVICE_NAME` in the `release` environment. The labeler
-script has the same VPC, recheck, single-write and no-automatic-retry safeguards
-as the bot's, with its own offline tests. It requires the existing service to use
-the `maddybot-labeler` DOCR image, one instance without autoscaling, HTTP port
-8080, a `liveness_health_check` at `/health/labeler/live`, a readiness
-`health_check` at `/health/labeler/ready`, and automatic registry-push
-deployments disabled. It uses the same `release` environment token and scopes.
+Configure the host's labeler identity as the bot account's DID (`Bot:Did`); the
+bot doesn't support a labeler with a separate DID. Run one instance without
+autoscaling on HTTP port 8080, with a liveness probe at `/health/labeler/live`
+and a readiness check at `/health/labeler/ready`, and turn off automatic
+deployment on registry pushes.
 
 The operator Privacy page says the service and its database are hosted in the
-United States. The script therefore refuses to deploy unless the labeler app runs
-in a US App Platform region (`atl`, `nyc` or `sfo`) and exactly one managed
-database cluster is attached to the app (as a production database) in a US
-datacenter. DigitalOcean doesn't publish where managed-database backups are
-stored, so the page doesn't claim a backup location. Update the page before moving
-the app or database to another country.
+United States, and doesn't claim a backup location. Update the page before moving
+the service or database to another country, and check where your provider stores
+managed-database backups before making any claim about them.
 
 #### Labeler host configuration
 
 Host settings live in the labeler app's environment, not in this repository; the
 release workflow only changes the selected image. Read the upstream
-[deployment guide](https://github.com/blowdart/idunno.Bluesky/blob/0c69af0743849e7c5f50f505a87ebc9bdc0f9955/docs/docs/labeler/deployment.md)
+[deployment guide](https://github.com/blowdart/idunno.Bluesky/blob/4ee577ae85ec18709a39d82f6568068d058434ae/docs/docs/labeler/deployment.md)
 for the version you deploy, and set any newly required settings **before**
 selecting a new image. A host that fails startup validation won't become ready.
+
+**Version 10 upgrade.** Read the upstream
+[upgrade guide](https://github.com/blowdart/idunno.Bluesky/blob/4ee577ae85ec18709a39d82f6568068d058434ae/docs/docs/labeler/upgrading10.md)
+first. A version 10 host upgrades the database schema when it starts, and a 9.x
+host refuses to start against the upgraded database, so back up the labeler
+database before selecting the new image; restoring that backup is the only way
+back. Upgrade every host that shares the database at the same time.
+
+**Database connection.** Give the labeler its own database user and database.
+If your hosting provider can inject database credentials into the app's settings
+when it deploys, use that so the connection string you store contains no username
+or password. Version 10 reads the CA certificate from
+`Labeler__DatabaseCaCertificate`, so a command that writes the certificate to a
+file is no longer needed. Don't also put `Root Certificate` in the connection
+string; the host refuses to start when the CA is configured in both places.
 
 **Data Protection certificate.** From upstream commit `0c69af0743`, a host with
 Xenon enabled (`LabelerUI__Enabled=true`) refuses to start without a certificate
@@ -866,7 +853,7 @@ encryption for cookies and stored sign-in state):
 | `Labeler__DataProtection__Certificate` | Base64-encoded PKCS#12 (`.pfx`) bundle containing a dedicated RSA certificate and its private key |
 | `Labeler__DataProtection__CertificatePassword` | The bundle's password, if it has one |
 
-Store both as encrypted App Platform secrets. Never put them in the image, the
+Store both as encrypted secrets in your hosting provider. Never put them in the image, the
 database or source control. Use a certificate created only for this purpose, not
 the database CA certificate or a label-signing key. Keep a protected copy: the
 host needs the private key to decrypt the key ring it has already stored.
@@ -881,32 +868,20 @@ are unaffected. The cleanup doesn't remove copies in older database backups or
 write-ahead logs. Expire those under your normal retention policy, and revoke
 the affected Bluesky OAuth grants if you think the old data may have been exposed.
 
-**Forwarded headers behind App Platform.** App Platform terminates HTTPS, and
-requests reach the container from its `100.127.0.0/16` network. This deployment
-has been observed receiving different numbers of `X-Forwarded-For` and
-`X-Forwarded-Proto` values. The host requires equal counts
-by default, so it ignores the forwarded scheme, sees plain HTTP, and refuses
-issuance with `HTTPS is required.`. Lowering `ForwardLimit` doesn't help; the
-count check happens first. After confirming that requests reach the container
-only through that network, set:
-
-```text
-Labeler__TrustedNetworks__0=100.127.0.0/16
-Labeler__ForwardLimit=1
-Labeler__RequireForwardedHeaderSymmetry=false
-```
-
-Keep `ForwardLimit=1`, and use this override only for the verified trusted
-network. Without a trusted proxy or network the host refuses to start with it.
-With the override, the host logs one startup warning that forwarded-header
-symmetry is disabled; that warning is expected. The recorded client address is
-then the next hop in front of App Platform (with Cloudflare in front, a
-Cloudflare edge address), not the visitor's own address. Clients sharing that
-address share admission limits, and audit records are correspondingly coarse.
-Getting the real client address would need `ForwardLimit=2` and trusting
-Cloudflare's published, shared and changing address ranges; the upstream guide
-explains that tradeoff. Signed in as a team member, browse to
-`/Xenon/ForwardedHeaders` to compare the received and applied values.
+**Forwarded headers behind a proxy.** If your host sits behind a proxy that
+terminates HTTPS, the host must trust the forwarded scheme or it sees plain HTTP
+and refuses issuance with `HTTPS is required.`. By default it also requires the
+`X-Forwarded-For` and `X-Forwarded-Proto` headers to carry equal numbers of
+values, which some proxy chains don't provide. Configure the trusted proxy
+networks (`Labeler__TrustedNetworks__0`, and so on) only after confirming that
+requests reach the container solely through them. If the chain still sends
+unequal counts, the upstream guide describes `Labeler__ForwardLimit` and
+`Labeler__RequireForwardedHeaderSymmetry=false`; use that override only for a
+verified trusted network. The host then logs one expected startup warning, and
+the recorded client address is the next hop in front of the host rather than the
+visitor's own, so admission limits and audit records are correspondingly coarse.
+Signed in as a team member, browse to `/Xenon/ForwardedHeaders` to compare the
+received and applied values.
 
 Production configuration uses environment variables:
 `Bot__AppPassword`, `Bot__ArchiveApiKey`, `Bot__CredentialEncryptionKey`,
@@ -916,10 +891,10 @@ policy before setting it. Array entries can use
 `Bot__Replies__0` and `Bot__NeverReplyToDids__0`.
 
 Use the database connection parameters and CA certificate supplied by your
-hosting provider. Npgsql requires `SSL Mode=VerifyFull` outside Development.
-`Bot__DatabaseCaCertificate` accepts the PEM CA certificate without needing a
-persistent filesystem or embedding it in the image. Never disable certificate
-verification to make deployment work.
+hosting provider, with the bot's own database and user. Npgsql requires
+`SSL Mode=VerifyFull` outside Development. `Bot__DatabaseCaCertificate` accepts
+the PEM CA certificate without needing a persistent filesystem or embedding it in
+the image. Never disable certificate verification to make deployment work.
 
 Pick a database tier with the backups, availability, space, and retention your
 bot needs. Check current pricing and support with your provider—a development
