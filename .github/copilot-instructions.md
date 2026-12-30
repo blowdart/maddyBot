@@ -65,7 +65,7 @@ that selects the active process during overlapping deployments.
   pin post targets to their source CID, reconcile uncertain receipts before retry,
   and preserve `NeverReplyToDids` exclusions. Log permanent issuance refusals
   (`TargetNotFound`, `CidMismatch`, `TargetAccountDeleted`,
-  `TargetAccountUnavailable`) and record them as not sent.
+  `TargetAccountUnavailable`, `ModeratorDecision`) and record them as not sent.
   Retry `InvalidRequest`, `Forbidden`, transient or unrecognized refusals, and failed receipt
   checks; never infer the write outcome from a refused receipt lookup.
 * Preserve the existing normal-create, self/excluded-DID, backfill, deletion and
@@ -100,11 +100,13 @@ that selects the active process during overlapping deployments.
 * `ExcludingReplyActionHandler` wraps the public packaged reply handler to keep
   sample-specific queued author exclusions. Replace, rather than duplicate, the
   built-in reply registration. Always reconcile uncertain writes before rejection.
-* `src\MaddyBot.Labeler.Pages` only replaces Xenon's `/Xenon/Terms` and
-  `/Xenon/Privacy` pages in the verified upstream labeler image. Keep it to
-  operator notices; do not add host wiring, services or other page overrides.
-  Keep the notices accurate to the actual deployment and recheck both pages
-  after labeler upgrades.
+* `src\MaddyBot.Labeler.Pages` only supplies the operator notices for Xenon's
+  `/Xenon/Terms` and `/Xenon/Privacy` pages, as HTML fragments (`terms.html`,
+  `privacy.html`) that its `Dockerfile` copies into the verified upstream labeler
+  image and selects with `LabelerUI__TermsFile` and `LabelerUI__PrivacyFile`.
+  Keep it to operator notices; do not add host wiring, code, services or other
+  page overrides. Keep the notices accurate to the actual deployment and recheck
+  both pages after labeler upgrades.
 * Keep the README customization guide and code signposts synchronized. Remind
   people cloning the sample to change `httpUserAgent` in `Program.cs`.
 * Explain the flow and decisions in plain language. Define terms such as lease

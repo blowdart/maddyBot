@@ -32,7 +32,11 @@
   </Folder>
   <Folder Name="/src/">
     <Project Path="src\MaddyBot\MaddyBot.csproj" />
-    <Project Path="src\MaddyBot.Labeler.Pages\MaddyBot.Labeler.Pages.csproj" />
+  </Folder>
+  <Folder Name="/src/MaddyBot.Labeler.Pages/">
+    <File Path="src\MaddyBot.Labeler.Pages\Dockerfile" />
+    <File Path="src\MaddyBot.Labeler.Pages\privacy.html" />
+    <File Path="src\MaddyBot.Labeler.Pages\terms.html" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests\MaddyBot.Tests\MaddyBot.Tests.csproj" />

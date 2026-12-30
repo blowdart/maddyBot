@@ -84,6 +84,7 @@ public sealed class IssueLabelActionHandlerTests
     [InlineData(HttpStatusCode.BadRequest, "CidMismatch")]
     [InlineData(HttpStatusCode.BadRequest, "TargetAccountDeleted")]
     [InlineData(HttpStatusCode.BadRequest, "TargetAccountUnavailable")]
+    [InlineData(HttpStatusCode.BadRequest, "ModeratorDecision")]
     public async Task CompletesPermanentIssuanceRefusalAsNotSent(HttpStatusCode statusCode, string error)
     {
         BotOptions options = OptionsWithLabeler();

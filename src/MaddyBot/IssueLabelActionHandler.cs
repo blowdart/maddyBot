@@ -139,14 +139,17 @@ internal sealed class IssueLabelActionHandler(
     // DID, PLC or PDS failures. Request and access refusals such as InvalidRequest
     // and Forbidden also keep retrying, because an operator can often fix them.
     // TargetAccountUnavailable covers deactivated, suspended or taken-down accounts;
-    // the sample closes those rather than waiting indefinitely. Add new terminal host
-    // codes here.
+    // the sample closes those rather than waiting indefinitely. ModeratorDecision means
+    // the bot has the Issuer role and a moderator or administrator made the label's
+    // current decision; only a moderator can change it, so retrying can't help. Add new
+    // terminal host codes here.
     private static readonly HashSet<string> s_permanentIssuanceErrors = new(StringComparer.Ordinal)
     {
         "TargetNotFound",
         "CidMismatch",
         "TargetAccountDeleted",
         "TargetAccountUnavailable",
+        "ModeratorDecision",
     };
 
     /// <inheritdoc/>
